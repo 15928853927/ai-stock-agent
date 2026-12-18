@@ -1,0 +1,36 @@
+{
+  "small_cap": {
+    "net_profit_ttm_min": 100000000,
+    "pb_max": 3,
+    "exclude_st": true,
+    "exclude_suspended": true,
+    "min_listed_years": 1,
+    "top_n": 5,
+    "layer_weight_cap": 0.15,
+    "single_stock_cap": 0.08
+  },
+  "convertible": {
+    "price_max": 120,
+    "premium_rate_max": 0.20,
+    "top_n": 10,
+    "layer_weight_cap": 0.20,
+    "single_bond_ratio": 0.30,
+    "enhanced_filter": {
+      "min_rating": "AA-",
+      "max_call_risk_ratio": 0.85,
+      "min_size_yi": 2
+    }
+  },
+  "futures_basis": {
+    "IC_discount_annualized_threshold_high": 0.08,
+    "IC_discount_annualized_threshold_low": 0.04,
+    "IM_discount_annualized_threshold_high": 0.08,
+    "IM_discount_annualized_threshold_low": 0.04,
+    "layer_weight_cap": 0.30
+  },
+  "portfolio": {
+    "max_drawdown_warn": -0.15,
+    "drawdown_reduce_position_to": 0.50,
+    "max_rebalance_failures": 3
+  }
+}

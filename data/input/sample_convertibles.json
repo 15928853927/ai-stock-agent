@@ -1,0 +1,57 @@
+[
+  {
+    "code": "128142",
+    "name": "新乳转债",
+    "price": 109.83,
+    "premium_rate": 0.0010,
+    "remaining_size": 7.18,
+    "rating": "AA",
+    "stock_code": "002946",
+    "stock_name": "新乳业",
+    "convert_price": 17.50
+  },
+  {
+    "code": "123107",
+    "name": "温氏转债",
+    "price": 110.61,
+    "premium_rate": 0.0228,
+    "remaining_size": 92.97,
+    "rating": "AAA",
+    "stock_code": "300498",
+    "stock_name": "温氏股份",
+    "convert_price": 16.09
+  },
+  {
+    "code": "127040",
+    "name": "国泰转债",
+    "price": 112.70,
+    "premium_rate": 0.0547,
+    "remaining_size": 45.57,
+    "rating": "AA+",
+    "stock_code": "002091",
+    "stock_name": "江苏国泰",
+    "convert_price": 7.15
+  },
+  {
+    "code": "113042",
+    "name": "上银转债",
+    "price": 112.60,
+    "premium_rate": 0.0676,
+    "remaining_size": 200.0,
+    "rating": "AAA",
+    "stock_code": "601229",
+    "stock_name": "上海银行",
+    "convert_price": 8.05
+  },
+  {
+    "code": "127045",
+    "name": "牧原转债",
+    "price": 111.30,
+    "premium_rate": 0.0867,
+    "remaining_size": 95.5,
+    "rating": "AAA",
+    "stock_code": "002714",
+    "stock_name": "牧原股份",
+    "convert_price": 43.32
+  }
+]

@@ -1,0 +1,22 @@
+# Python
+__pycache__/
+*.pyc
+*.pyo
+*.egg-info/
+venv/
+
+# 日志与运行产物
+logs/
+data/output/
+
+# 环境与密钥
+.env
+*.key
+*.pem
+
+# 前端缓存
+frontend/__pycache__/
+
+# 系统
+Thumbs.db
+.DS_Store

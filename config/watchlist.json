@@ -1,0 +1,5 @@
+{
+  "small_cap_universe": ["sz000001", "sz000002", "sh600000"],
+  "convertible_universe": ["sz128142", "sz123107", "sz127040", "sh113042", "sz127045"],
+  "futures_universe": ["IC", "IM"]
+}

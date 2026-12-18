@@ -1,0 +1,40 @@
+{
+  "note": "模拟财务数据, 实盘需接 wmshare 选股接口或财报数据源替换",
+  "stocks": [
+    {
+      "code": "sz000001",
+      "net_profit_ttm": 4500000000,
+      "pb": 0.55,
+      "listed_years": 30,
+      "market_cap": 200000000000
+    },
+    {
+      "code": "sz000002",
+      "net_profit_ttm": 1200000000,
+      "pb": 1.2,
+      "listed_years": 25,
+      "market_cap": 18000000000
+    },
+    {
+      "code": "sh600000",
+      "net_profit_ttm": 3000000000,
+      "pb": 0.8,
+      "listed_years": 20,
+      "market_cap": 120000000000
+    },
+    {
+      "code": "sh600001",
+      "net_profit_ttm": 50000000,
+      "pb": 5.0,
+      "listed_years": 3,
+      "market_cap": 3000000000
+    },
+    {
+      "code": "sz000003",
+      "net_profit_ttm": 2000000000,
+      "pb": 2.5,
+      "listed_years": 15,
+      "market_cap": 8000000000
+    }
+  ]
+}

@@ -1,0 +1,52 @@
+[
+  {
+    "code": "600001",
+    "name": "示例小微甲",
+    "market_cap": 1800000000,
+    "net_profit_ttm": 120000000,
+    "pb": 1.8,
+    "is_st": false,
+    "is_suspended": false,
+    "listed_years": 5.2
+  },
+  {
+    "code": "600002",
+    "name": "示例小微乙",
+    "market_cap": 2200000000,
+    "net_profit_ttm": 260000000,
+    "pb": 2.4,
+    "is_st": false,
+    "is_suspended": false,
+    "listed_years": 3.1
+  },
+  {
+    "code": "600003",
+    "name": "示例ST丙",
+    "market_cap": 900000000,
+    "net_profit_ttm": 50000000,
+    "pb": 1.2,
+    "is_st": true,
+    "is_suspended": false,
+    "listed_years": 4.0
+  },
+  {
+    "code": "600004",
+    "name": "示例大盘丁",
+    "market_cap": 15000000000,
+    "net_profit_ttm": 500000000,
+    "pb": 4.5,
+    "is_st": false,
+    "is_suspended": false,
+    "listed_years": 8.0
+  },
+  {
+    "code": "600005",
+    "name": "示例次新戊",
+    "market_cap": 1500000000,
+    "net_profit_ttm": 150000000,
+    "pb": 2.0,
+    "is_st": false,
+    "is_suspended": false,
+    "listed_years": 0.6
+  }
+]
