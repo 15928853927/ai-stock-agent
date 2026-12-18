@@ -40,8 +40,11 @@ HOLIDAYS_2026 = {
 def _log(msg: str):
     line = f"[{datetime.now().isoformat(timespec='seconds')}] {msg}"
     print(line, flush=True)
-    with open(LOG_PATH, "a", encoding="utf-8") as f:
-        f.write(line + "\n")
+    try:
+        with open(LOG_PATH, "a", encoding="utf-8") as f:
+            f.write(line + "\n")
+    except Exception:
+        pass  # 日志写失败不影响主循环
 
 
 def is_trading_day(now: datetime = None) -> bool:
@@ -157,8 +160,7 @@ def run_once():
             # 通知 main.py 不要自动记账, 由 scheduler 统一记账
             os.environ["SKIP_HISTORY"] = "1"
             flow_main()
-            os.environ.pop("SKIP_HISTORY", None)
-            # 读取产物构造历史记录
+            # 读取产物构造历史记录 (成功时)
             record = _build_history_record()
             _append_run_history(record)
             _log(f"单次流程执行完成, 历史已追加: veto={record.get('veto')}")
@@ -176,6 +178,9 @@ def run_once():
                 }
                 _append_run_history(record)
                 _log(f"[错误] 达到最大重试次数 {MAX_RETRY}, 放弃本轮")
+        finally:
+            # 无论成功失败都清理环境变量, 避免残留
+            os.environ.pop("SKIP_HISTORY", None)
 
 
 def has_record_for_today(date_str: str) -> bool:
@@ -200,12 +205,12 @@ def has_record_for_today(date_str: str) -> bool:
 
 
 def is_post_market_window(now: datetime = None) -> bool:
-    """收盘后补跑窗口: 交易日 15:05-15:30"""
+    """收盘后补跑窗口: 交易日 15:05 至当日 23:59"""
     now = now or datetime.now()
     if not is_trading_day(now):
         return False
     hm = now.hour * 100 + now.minute
-    return 1505 <= hm <= 1530
+    return 1505 <= hm <= 2359
 
 
 # 记录当日补跑是否已执行, 避免窗口内重复触发
