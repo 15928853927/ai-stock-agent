@@ -129,6 +129,25 @@ python scripts\tdx_backfill.py --board sz_main --start 2021-01-01 --dry-run
 - 全量约 5,000+ 只 A 股，单只约 1 秒（腾讯 2 窗口），建议按板块分批后台运行，中断后重跑同命令自动续跑：
   `for b in sh_main sz_main chinext star bse; do python scripts\tdx_backfill.py --board $b --start 2021-01-01; done`
 
+### 因子库与评估（P2）
+
+P2 在 P1 数据底座上构建可回测的横截面因子库，严格 as-of、无前视，独立于实时选股链路（不改变现有筛选规则与风控裁决）。
+
+```powershell
+python scripts\factor_eval.py --list-factors
+python scripts\factor_eval.py --start 2022-01-01 --horizon 20 --rebalance 20 --quantiles 5
+python scripts\factor_eval.py --factors bp,roe,vol_60 --start 2023-01-01
+```
+
+- 因子定义（`src/factor/library.py` 的 `FACTOR_META`）：
+  - 价格/量价 7 个：`ret_5`、`mom_20`、`mom_60`、`mom_120`、`vol_60`、`volume_ratio`、`amihud_60`（来自 `daily_adj` 前复权行情，窗口为交易日）。
+  - 基本面 7 个：`bp`、`ep_ttm`、`roe`、`revenue_yoy`、`net_profit_yoy`、`gross_margin`、`ocf_quality`（仅使用 `announce_date <= 调仓日` 的最新已公告报告；TTM 由累计值推导，缺期保留 NaN 不补造）。
+- 评估口径（`src/factor/evaluate.py`）：每 `rebalance`（默认 20）交易日调仓，前瞻 `horizon`（默认 20）交易日收益；输出横截面 Spearman Rank IC（均值/IR/t/正率）、5 分位等权组合收益、单调性、多空毛收益与扣换手成本后的净收益（成本按调仓日适用印花税档位，复用 `src/backtest/costs.py`）。
+- 股票池：剔除停牌（成交量 0）、当日涨停（按板块/ST 限制近似判定）、已知 ST/*ST（as-of 财报简称）及北交所；每期有效股票数 < `--min-stocks` 则跳过。
+- 输出：`data/research/factor_eval.json`、`data/research/factor_eval.md`，日志 `logs/factor_eval.log`。
+- 2026-12-28 真实数据实测（2022-01-04 ~ 2026-11-19，60 期，平均每期约 4,960 只）：`bp` IC +0.0806（t=3.66）、`vol_60` IC −0.0950（t=−3.32）、`amihud_60` IC +0.0681（t=3.53）与先验方向一致；`mom_20/60/120` IC 为负（该样本期呈反转特征）与动量先验相反；`roe`、`revenue_yoy`、`net_profit_yoy` 的 IC 接近 0。仅历史统计，不构成投资建议。
+- 已知缺口：缺少股本/自由流通市值历史数据，未构建规模与换手率因子；ST 历史仅覆盖财报披露期（季度级）；涨停为近似判定；股票池仅含 2021 年后本地有行情的证券，存在幸存者偏差。
+
 ### 单元测试
 
 ```powershell
@@ -138,6 +157,7 @@ python -m unittest discover -s tests -v
 覆盖：
 - P0（`tests/test_p0_credibility.py`）：分级规则与准入门槛、免责声明、evaluation 必填字段、Notice 渲染（无过时硬编码）、周报健康度口径、一致性检查（权重/数据源/免责声明）。
 - P1（`tests/test_p1_data_foundation.py`）：代码归一化、财务入库与行业映射、东财 `NOTICE_DATE` 映射、as-of 防前视/TTM/PB/ST、涨跌停与停牌判定、交易成本与整手买入、复权回填（旧表补列/指数入库/缺口统计/dry-run）。
+- P2（`tests/test_p2_factor_library.py`）：因子元数据、动量/波动率/量比/Amihud 计算、as-of 公告门槛与 TTM 推导、ST 标记、股票池过滤（停牌/涨停/ST/板块）、前瞻收益无前视、Rank IC/分层/单调性/换手成本扣减与调仓日选择。
 
 ## 5日运行计划
 
