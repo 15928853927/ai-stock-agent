@@ -8,6 +8,7 @@ venv/
 # 日志与运行产物
 logs/
 data/output/
+backups/
 
 # 本地行情/研报数据库与生成报告（体积大，不入库）
 data/tdx/

@@ -2,7 +2,7 @@
 
 三层增强组合（小市值股票 + 可转债双低 + 期指基差）的选股与投研系统：
 实时行情/财务数据通过公开网络接口与本地通达信数据获取，所有数据带 `source` 标注；
-含 P0 输出可信度分级、P1 as-of 投研数据底座、P2 因子库、P3 生产加固。
+含 P0 输出可信度分级、P1 as-of 投研数据底座、P2 因子库、P3 生产加固、P4 因子接入选股与滚动样本外验证、P5 运维自动化（数据增量/备份/日历/告警）。
 本项目**不接入券商接口、不执行真实交易**，输出仅用于研究参考，不构成投资建议。
 
 ## 目录结构
@@ -160,7 +160,7 @@ python scripts\factor_eval.py --factors bp,roe,vol_60 --start 2023-01-01
   python scripts\fetch_financials.py
   python scripts\factor_eval.py
   ```
-- 需预留至少 20GB 磁盘（`data/tdx/tdx.db` 约 10GB）；建议定期备份 `data/tdx/tdx.db` 与 `data/research/research.db`。
+- 需预留至少 35GB 磁盘（`data/tdx/tdx.db` 约 10GB + 行情库 2 份备份约 20GB）；`scripts/backup_data.py` 已提供在线备份、完整性与恢复演练，详见下文 P5。
 
 **2. 前端服务安全默认**
 - 默认仅监听 `127.0.0.1:8000`，可用 `AI_STOCK_HOST` / `AI_STOCK_PORT` 覆盖（不建议对外网暴露）。
@@ -170,32 +170,50 @@ python scripts\factor_eval.py --factors bp,roe,vol_60 --start 2023-01-01
 - API 参数统一校验（`code/type/period/adjust/overlay/days`），异常返回 JSON 400/500，不再出现空响应；服务并发上限 64 线程，超限返回 503。
 
 **3. 交易日历与监控可观测性**
-- 休市日外置到 `config/market_holidays.json`（当前已配置 2026 年），`src/scheduler.py` 按 mtime 热加载；**每年初需更新下一年度休市安排**，未配置年份会按工作日回退并在日志与 `/api/health` 告警（`holiday_year_unconfigured`）。
+- 休市日外置到 `config/market_holidays.json`（已配置 2026、2027 年），`src/scheduler.py` 按 mtime 热加载；`scripts/update_holidays.py` 从 akshare 交易日历自动生成当前年+下一年（已接入 `daily_run`），数据源未完整覆盖的年份自动跳过并保留已有配置；未配置年份会按工作日回退并在日志与 `/api/health` 告警（`holiday_year_unconfigured`）。
 - 健康检查：`GET /api/health`，返回数据源（`daily_adj`/研报库最新日期）、产物新鲜度、磁盘剩余、交易日历配置与 `status/warnings`；异常时 HTTP 503。
   ```powershell
   curl http://127.0.0.1:8000/api/health
   ```
 - 日志轮转：`src/observability.py` 提供 5MB × 3 份自动轮转，已接入 `scheduler`、`daily_run`、`tdx_backfill`、`fetch_financials`、`factor_eval`。
-- `scripts/daily_run.py` 子进程均带超时保护（环境变量 `AI_STOCK_MAIN_TIMEOUT` 默认 900s、`AI_STOCK_ETL_TIMEOUT` 3600s、`AI_STOCK_WEEKLY_TIMEOUT` 300s），任一步失败或超时返回非 0 退出码，便于计划任务告警。
+- `scripts/daily_run.py` 子进程均带超时保护（`AI_STOCK_MAIN_TIMEOUT=900`、`AI_STOCK_ETL_TIMEOUT=3600`、`AI_STOCK_ADJ_TIMEOUT=3600`、`AI_STOCK_FIN_TIMEOUT=900`、`AI_STOCK_HOLIDAY_TIMEOUT=120`、`AI_STOCK_WEEKLY_TIMEOUT=300`、`AI_STOCK_BACKUP_TIMEOUT=1800`），任一步失败或超时返回非 0 退出码，并写入 `logs/alerts.log`（见 P5 告警）。
 
 **4. 依赖与上线检查清单**
 - 依赖见 `requirements.txt`（Python 3.12，已固定实测版本）：`numpy/pandas/requests/akshare/wmshare`；`ashareapi/schedule` 为可选备源。
-- 上线前检查：`python -m unittest discover -s tests` 全绿；`GET /api/health` 无警告；`config/market_holidays.json` 覆盖当前年份；数据备份可用；磁盘剩余 > 2GB；前端仅本机访问。
+- 上线前检查：`python -m unittest discover -s tests` 全绿；`GET /api/health` 无警告；`config/market_holidays.json` 覆盖当前与下一年份；`scripts/backup_data.py --verify-only` 通过；磁盘剩余 > 2GB（建议 > 35GB）；前端仅本机访问。
 - 常驻运行建议：Windows 计划任务分别调用 `scripts/daily_run.py`（收盘后）与 `src/scheduler.py`（盘中）；前端用 `scripts/frontend_server.py` 静默启动（日志 `logs/frontend_server.log`）。
 
 ### 因子接入选股与样本外验证（P4）
 
-- **选股接入**（`src/factor/live.py` + `src/algorithm/small_cap.py`）：在 `small_cap` 硬性筛选通过后的候选中，取最小市值 `top_n × pool_multiplier`（默认 25）只构成候选池，用 as-of 因子复合分与市值分按 `size_anchor`（默认 0.5，即各占 50%）合成排序选 `top_n`。**硬性筛选条件与风控/复核裁决均未改动**；数据缺失或覆盖率 < `min_coverage_ratio` 时自动回退原小市值排序，并在结果 `factor_model.status` 标注。
+- **选股接入**（`src/factor/live.py` + `src/algorithm/small_cap.py`）：在 `small_cap` 硬性筛选通过后的候选中，取最小市值 `top_n × pool_multiplier`（默认 `top_n=10`、候选池 50 只）构成候选池，用 as-of 因子复合分与市值分按 `size_anchor`（默认 0.5，即各占 50%）合成排序选 `top_n`。**硬性筛选条件与风控/复核裁决均未改动**；数据缺失或覆盖率 < `min_coverage_ratio` 时自动回退原小市值排序，并在结果 `factor_model.status` 标注。
 - **因子口径**：`bp`、`ep_ttm`（价值/盈利）、`low_vol`（低波）、`reversal`（5日反转）、`volume_reversal`（量比反转）、`amihud`（非流动性）；全部只用 `as_of` 前已公告财报与截至 `as_of` 的复权行情，缺失不补造。结果 picks 含 `factor_score / selection_score / size_score / factor_components / factor_as_of`。
 - **模型权重**：`config/factor_model.json` 由 `scripts/factor_walkforward.py` 用最近 24 个调仓期训练生成（当前训练区间 2024-12-24 ~ 2026-11-19）；`config/rules.json` 的 `small_cap.factor_model.enabled` 可一键开关，显式 `weights` 可覆盖模型文件。
-- **滚动样本外验证**：`python scripts/factor_walkforward.py`（训练 24 期 → 冻结权重 → 测试后续 6 期，滚动步长 6，共 36 个样本外期 2023-12-26 ~ 2026-11-19；20 日调仓、持有 20 日、等权 5 只、扣双边成本）。最新结果（`data/research/factor_walkforward.md`）：
+- **滚动样本外验证**：`python scripts/factor_walkforward.py`（训练 24 期 → 冻结权重 → 测试后续 6 期，滚动步长 6，共 36 个样本外期 2023-12-26 ~ 2026-11-19；20 日调仓、持有 20 日、等权 10 只、扣双边成本）。最新结果（`data/research/factor_walkforward.md`）：
 
   | 策略 | 累计收益(净) | 年化(净) | 最大回撤(净) | 夏普(净) | 相对基线胜率 | 超额累计 |
   |---|---|---|---|---|---|---|
-  | Walk-forward 学习权重 + 市值锚定0.5 | 118.91% | 31.55% | -30.11% | 1.003 | 58.33% | +8.14% |
-  | 基准：最小市值 top5 | 102.43% | 28.00% | -35.33% | 0.894 | — | — |
+  | Walk-forward 学习权重 + 市值锚定0.5（top10） | 135.21% | 34.90% | -25.45% | 1.068 | 61.11% | +12.90% |
+  | 等权先验因子（诊断） | 123.74% | 32.56% | -27.12% | 1.026 | 66.67% | +7.39% |
+  | 基准：最小市值 top10 | 108.33% | 29.29% | -28.33% | 0.954 | — | — |
 
-  > 重要局限：历史股本缺失使市值采用财报净利润/EPS 代理；收盘价近似成交；0.5 的市值锚定比例是在同一样本外区间做敏感性对比后选定（纯因子 0 排序为 71.48%，跑输基线），存在选择偏差与多重检验风险；历史表现不代表未来，实盘前建议纸面跟踪验证。
+  **压力与稳健性（同报告）**
+  - 成本 ×2 / ×3：策略累计 128.81% / 122.58%，仍超基准 12.65% / 12.40%，最大回撤仅扩大到 -26.22%。
+  - Bootstrap（2000 次）：超额累计 5%/50%/95% 分位 = -11.85% / 12.51% / 42.48%，`P(超额>0)=79.20%`——方向为正但尚未达到 95% 统计显著。
+  - 市场状态：基准上涨期 19 期超额 +5.01%（胜率 57.89%），下跌/持平期 17 期超额 +7.52%（胜率 64.71%），两类状态均正超额；分年度 2024 +3.08%、2025 -1.42%、2026 +13.11%。
+  - 持仓数量敏感性：`top_n=5` 时累计 118.91%、最大回撤 -30.11%、夏普 1.003；`top_n=10` 时累计 135.21%、最大回撤 -25.45%、夏普 1.068，因此默认调整为 10 只。
+
+  > 重要局限：历史股本缺失使市值采用财报净利润/EPS 代理；收盘价近似成交；0.5 的市值锚定比例是在同一样本外区间做敏感性对比后选定（纯因子 0 排序累计 56.34%、超额 -24.96%，跑输基线），存在选择偏差与多重检验风险；Bootstrap 区间仍跨 0，超额未达 95% 置信；历史表现不代表未来，实盘前以纸面跟踪验证。
+
+### 运维自动化与备份（P5）
+
+`scripts/daily_run.py` 每个交易日收盘后按顺序执行：`main.py` → `tdx_etl --if-newer` → 复权行情增量 → 研报最近两季强制刷新 → 交易日历更新 → 周报 → 备份；任一步失败/超时返回非 0 并触发告警。
+
+- **复权行情增量**（`scripts/tdx_adj_incremental.py`）：仅当 `daily` 最新日期 > `daily_adj` 时处理；抓取腾讯最近 40 根复权价，与库内最近 20 行做重叠标定，比例稳定（≤0.2% 波动）仅追加新交易日并回填 `daily.amount`；出现除权除息跳变则回源全历史重取；只写 `daily_adj`，不改选股过滤规则。
+- **研报增量**：`fetch_financials.py --quarters <最近两季> --force` 每日刷新最近两个已结束季末，捕获补披露/更正；其余季度仍按 `fetch_log` 幂等跳过。
+- **交易日历**：`scripts/update_holidays.py` 从 akshare `calendar_trade_date_hist_sina` 自动生成当前年与下一年工作日休市日（当前已写入 2026、2027），文件记录 `source/generated_at`。
+- **备份与恢复演练**（`scripts/backup_data.py`）：使用 SQLite 在线备份 API；研报库每日备份保留 14 份（约 63MB，<1s），行情库每 7 天备份保留 2 份（约 10GB，首次约 5 分钟，之后一周复用）；备份写入 `.tmp` 后原子替换并做 `PRAGMA quick_check` 与核心表校验。手动校验最新备份：`python scripts/backup_data.py --verify-only`。
+- **告警**：`src/observability.py::send_alert` 总是写 `logs/alerts.log`；设置环境变量 `AI_STOCK_ALERT_WEBHOOK`（可选 `AI_STOCK_ALERT_FORMAT=wecom|feishu|json`，默认企业微信文本消息）后，日终任务失败或超时会自动推送；未配置时仅本地告警日志，不阻塞主流程。
+- **端到端实测**：`daily_run.py` 全流程通过——最近两季研报刷新入库 17,270 条、2026/2027 休市日更新、周报 GREEN、研报备份 62.5MB 与行情备份 10,095.2MB 完整性校验 `ok`。
 
 ### 单元测试
 
@@ -203,12 +221,13 @@ python scripts\factor_eval.py --factors bp,roe,vol_60 --start 2023-01-01
 python -m unittest discover -s tests -v
 ```
 
-覆盖（当前 101 个用例）：
+覆盖（当前 115 个用例）：
 - P0（`tests/test_p0_credibility.py`）：分级规则与准入门槛、免责声明、evaluation 必填字段、Notice 渲染（无过时硬编码）、周报健康度口径、一致性检查（权重/数据源/免责声明）。
 - P1（`tests/test_p1_data_foundation.py`）：代码归一化、财务入库与行业映射、东财 `NOTICE_DATE` 映射、as-of 防前视/TTM/PB/ST、涨跌停与停牌判定、交易成本与整手买入、复权回填（旧表补列/指数入库/缺口统计/dry-run）。
 - P2（`tests/test_p2_factor_library.py`）：因子元数据、动量/波动率/量比/Amihud 计算、as-of 公告门槛与 TTM 推导、ST 标记、股票池过滤（停牌/涨停/ST/板块）、前瞻收益无前视、Rank IC/分层/单调性/换手成本扣减与调仓日选择。
 - P3（`tests/test_p3_production_hardening.py`）：`tdx_etl` 重建保留 `daily_adj` 与失败回滚、交易日历配置化与未知年份告警、日终子进程超时/失败退出码、日志轮转、健康快照、前端服务路径隔离/输出白名单/参数校验/CSRF 防护/并发冒烟。
 - P4（`tests/test_p4_factor_integration.py`）：TTM 净利润/每股收益推导与缺期不补造、因子方向化百分位与覆盖率、临时库端到端 as-of 因子取数、选股接入的市值锚定/权重优先级/回退路径、walk-forward 窗口切分、IC 门控权重与等权兜底、组合收益与回撤统计。
+- P5（`tests/test_p5_ops_automation.py`）：休市日推导与配置合并（不完整年份跳过）、备份/完整性校验/轮转/恢复演练、复权增量追加与除权全量重取、季末报告期计算、告警日志、`top_n=10` 配置一致性。
 
 ## 5日运行计划
 

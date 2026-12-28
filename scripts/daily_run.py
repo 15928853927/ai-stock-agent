@@ -10,13 +10,13 @@ from __future__ import annotations
 import os
 import subprocess
 import sys
-from datetime import datetime
+from datetime import date, datetime
 from pathlib import Path
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(BASE_DIR))
 
-from src.observability import append_log  # noqa: E402
+from src.observability import append_log, send_alert  # noqa: E402
 from src.scheduler import is_trading_day  # noqa: E402
 
 LOG_PATH = BASE_DIR / "logs" / "scheduled_run.log"
@@ -81,6 +81,27 @@ def _run_module(module: str, extra_args: list[str], tag: str,
     return _run_cmd([sys.executable, "-m", module] + extra_args, tag, timeout=timeout, log_fn=log_fn)
 
 
+def recent_quarter_ends(today: date, n: int = 2) -> list[str]:
+    """返回不晚于 today 的最近 n 个季末报告期 (YYYY-MM-DD)。"""
+    ends: list[str] = []
+    for y in (today.year - 1, today.year):
+        for md in ("03-31", "06-30", "09-30", "12-31"):
+            d = date.fromisoformat(f"{y}-{md}")
+            if d <= today:
+                ends.append(d.isoformat())
+    return ends[-n:] if n > 0 else []
+
+
+def _alert(title: str, message: str, log_fn=None) -> None:
+    log_fn = log_fn or _log
+    try:
+        sent = send_alert(title, message)
+        if not sent:
+            log_fn(f"[ALERT] {title}: {message[:200]}")
+    except Exception as e:
+        log_fn(f"[ALERT-ERROR] {type(e).__name__}: {e}")
+
+
 def main() -> int:
     now = datetime.now()
     if not is_trading_day(now):
@@ -89,19 +110,42 @@ def main() -> int:
     _log(f"开始自动运行 ({now:%Y-%m-%d %H:%M:%S})")
     if not _run("src/main.py", "main", timeout=_env_timeout("AI_STOCK_MAIN_TIMEOUT", 900)):
         _log("main.py 执行失败, 终止本次自动运行")
+        _alert("日终任务失败: main.py", f"{now:%Y-%m-%d %H:%M} main.py 执行失败或超时")
         return 1
 
     failures: list[str] = []
-    # 通达信日线增量入库: 源文件有更新才重建基础表, 保留 daily_adj 等扩展表
+    # 1) 通达信日线增量入库: 源文件有更新才重建基础表, 保留 daily_adj 等扩展表
     if not _run_module("src.data.tdx_etl", ["--if-newer"], "tdx_etl",
                        timeout=_env_timeout("AI_STOCK_ETL_TIMEOUT", 3600)):
         failures.append("tdx_etl")
+        # ETL 失败时原始日线未更新, 仍尝试按库内现状做增量（可能为 no-op）
+    # 2) 复权行情增量更新 (daily -> daily_adj, 单次最近行情标定 + 除权全量刷新)
+    if not _run("scripts/tdx_adj_incremental.py", "adj_incremental",
+                timeout=_env_timeout("AI_STOCK_ADJ_TIMEOUT", 3600)):
+        failures.append("adj_incremental")
+    # 3) 研报库最近两季强制刷新 (捕获业绩快报/更正导致的补披露)
+    quarters = ",".join(recent_quarter_ends(now.date(), 2))
+    if quarters and not _run_cmd(
+            [sys.executable, str(BASE_DIR / "scripts/fetch_financials.py"),
+             "--quarters", quarters, "--force"],
+            "financials", timeout=_env_timeout("AI_STOCK_FIN_TIMEOUT", 900)):
+        failures.append("financials")
+    # 4) 交易日历自动更新 (当前年 + 下一年)
+    if not _run("scripts/update_holidays.py", "holidays",
+                timeout=_env_timeout("AI_STOCK_HOLIDAY_TIMEOUT", 120)):
+        failures.append("holidays")
+    # 5) 周报与一致性自检
     if not _run("scripts/weekly_summary.py", "weekly",
                 timeout=_env_timeout("AI_STOCK_WEEKLY_TIMEOUT", 300)):
         failures.append("weekly")
+    # 6) 数据备份 (研报库每日、行情库每 7 天自动判断; 含完整性校验)
+    if not _run("scripts/backup_data.py", "backup",
+                timeout=_env_timeout("AI_STOCK_BACKUP_TIMEOUT", 1800)):
+        failures.append("backup")
 
     if failures:
         _log(f"自动运行完成但存在失败步骤: {','.join(failures)}")
+        _alert("日终任务部分失败", f"{now:%Y-%m-%d} 失败步骤: {','.join(failures)}")
         return 1
     _log("自动运行完成")
     return 0

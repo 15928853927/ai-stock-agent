@@ -9,13 +9,16 @@ observability.py — 日志轮转、交易日历配置读取与健康检查快�
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import sqlite3
+import urllib.request
 from datetime import datetime
 from pathlib import Path
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 HOLIDAY_CONFIG = BASE_DIR / "config" / "market_holidays.json"
+ALERT_LOG = BASE_DIR / "logs" / "alerts.log"
 DEFAULT_LOG_MAX_BYTES = 5 * 1024 * 1024
 DEFAULT_LOG_BACKUPS = 3
 
@@ -57,6 +60,38 @@ def append_log(path: str | Path, line: str, max_bytes: int = DEFAULT_LOG_MAX_BYT
             f.write(line.rstrip("\n") + "\n")
     except OSError:
         pass
+
+
+def send_alert(title: str, message: str, webhook: str | None = None,
+               fmt: str | None = None, timeout: int = 5) -> bool:
+    """发送运维告警：总是写 logs/alerts.log；配置 AI_STOCK_ALERT_WEBHOOK 时推送。
+
+    fmt: wecom(默认, 企业微信) / feishu / json；网络失败不抛异常，返回 False。
+    """
+    ts = datetime.now().isoformat(timespec="seconds")
+    append_log(ALERT_LOG, f"[{ts}] {title} | {message[:500]}")
+    url = webhook if webhook is not None else os.environ.get("AI_STOCK_ALERT_WEBHOOK", "").strip()
+    if not url:
+        return False
+    mode = (fmt or os.environ.get("AI_STOCK_ALERT_FORMAT", "wecom")).strip().lower()
+    text = f"[AI炒股] {title}\n{message}"
+    if mode == "feishu":
+        payload = {"msg_type": "text", "content": {"text": text}}
+    elif mode == "json":
+        payload = {"title": title, "message": message}
+    else:
+        payload = {"msgtype": "text", "text": {"content": text}}
+    try:
+        req = urllib.request.Request(
+            url, data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
+            headers={"Content-Type": "application/json"}, method="POST",
+        )
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            resp.read(200)
+        return True
+    except Exception as e:
+        append_log(ALERT_LOG, f"[{ts}] 告警推送失败: {type(e).__name__}: {e}")
+        return False
 
 
 def load_holiday_config(path: str | Path | None = None) -> tuple[set[str], set[str]]:
@@ -198,6 +233,7 @@ def health_snapshot(base_dir: str | Path | None = None,
         "current_year": year_now,
         "configured_years": sorted(years),
         "current_year_configured": year_now in years,
+        "next_year_configured": str(now.year + 1) in years,
         "holiday_count": len(holidays),
     }
     if year_now not in years:

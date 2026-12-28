@@ -6,7 +6,7 @@
     "train_end": "2026-11-19",
     "n_periods": 24
   },
-  "generated_at": "2026-12-28T21:28:37",
+  "generated_at": "2026-12-28T21:51:27",
   "priors": {
     "bp": 1,
     "ep_ttm": 1,
@@ -61,7 +61,7 @@
       "weight_raw": 0.04651
     }
   },
-  "top_n": 5,
+  "top_n": 10,
   "pool_multiplier": 5,
   "size_anchor": 0.5,
   "min_weight_coverage": 0.5

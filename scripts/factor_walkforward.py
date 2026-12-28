@@ -15,7 +15,7 @@ factor_walkforward.py — 因子复合选股的滚动样本外验证（walk-forw
 
 用法:
   python scripts/factor_walkforward.py
-  python scripts/factor_walkforward.py --train-periods 24 --test-periods 6 --top-n 5 --no-write-model
+  python scripts/factor_walkforward.py --train-periods 24 --test-periods 6 --top-n 10 --no-write-model
 """
 from __future__ import annotations
 
@@ -229,6 +229,45 @@ def _render_md(report: dict) -> str:
             )
         lines += ["", "> 注：0=纯因子排序（初版，OOS 跑输基线）；1≈纯小市值基线。0.5 为保留小市值暴露的折中方案，"
                       "但锚定比例是在同一 OOS 区间敏感性对比后选定，存在选择偏差风险，需以纸面跟踪与未来数据继续验证。"]
+    cs = o.get("cost_stress") or []
+    if cs:
+        lines += ["", "## 成本压力与稳健性", "",
+                  "| 成本倍数 | 策略累计(净) | 策略年化(净) | 最大回撤 | 夏普 | 基准累计(净) | 超额累计 |",
+                  "|---|---|---|---|---|---|---|"]
+        for s in cs:
+            lines.append(
+                f"| ×{s['cost_multiplier']:g} | {pct(s['strategy_cumulative_net'])} | "
+                f"{pct(s['strategy_annualized_net'])} | {pct(s['strategy_max_drawdown'])} | "
+                f"{num(s['strategy_sharpe'])} | {pct(s['baseline_cumulative_net'])} | "
+                f"{pct(s['excess_cumulative'])} |")
+    bs = o.get("bootstrap") or {}
+    if bs:
+        lines += ["", f"Bootstrap（{bs.get('n_resamples')} 次有放回抽样，seed={bs.get('seed')}）："
+                      f"超额累计 5%/50%/95% 分位 = {pct(bs.get('excess_cumulative_p5'))} / "
+                      f"{pct(bs.get('excess_cumulative_p50'))} / {pct(bs.get('excess_cumulative_p95'))}；"
+                      f"P(超额累计>0)={pct(bs.get('prob_excess_cumulative_gt0'))}；"
+                      f"P(期均超额>0)={pct(bs.get('prob_excess_mean_gt0'))}"]
+    rg = o.get("regime") or {}
+    if rg:
+        lines += ["", "## 市场状态分组", "", "| 分组 | 期数 | 策略累计(净) | 基准累计(净) | 超额累计 | 胜率 |",
+                  "|---|---|---|---|---|---|"]
+        rows = [rg.get("baseline_up"), rg.get("baseline_down")] + list(rg.get("by_year") or [])
+        for s in rows:
+            if not s or not s.get("n_periods"):
+                continue
+            lines.append(
+                f"| {s.get('label')} | {s['n_periods']} | {pct(s.get('strategy_cumulative_net'))} | "
+                f"{pct(s.get('baseline_cumulative_net'))} | {pct(s.get('excess_cumulative'))} | "
+                f"{pct(s.get('win_rate_vs_baseline'))} |")
+    ts = o.get("top_n_sensitivity") or []
+    if ts:
+        lines += ["", "## 持仓数量敏感性", "", "| top_n | 累计(净) | 年化(净) | 最大回撤 | 夏普 | 超额累计 | 平均换手 |",
+                  "|---|---|---|---|---|---|---|"]
+        for s in ts:
+            lines.append(
+                f"| {s['top_n']} | {pct(s['cumulative_return_net'])} | {pct(s['annualized_return_net'])} | "
+                f"{pct(s['max_drawdown_net'])} | {num(s['sharpe_net'])} | {pct(s['excess_cumulative'])} | "
+                f"{s['avg_turnover']} |")
     fm = report.get("final_model") or {}
     lines += ["", "## 当前实盘模型（仅用最新训练窗口生成）", "",
               f"- 训练区间：{(fm.get('fitted_on') or {}).get('train_start')} ~ {(fm.get('fitted_on') or {}).get('train_end')}"
@@ -250,7 +289,7 @@ def main() -> int:
     ap.add_argument("--train-periods", type=int, default=24, help="训练窗口调仓期数")
     ap.add_argument("--test-periods", type=int, default=6, help="测试窗口调仓期数")
     ap.add_argument("--step", type=int, default=6, help="滚动步长（建议等于 test-periods 保证样本外不重叠）")
-    ap.add_argument("--top-n", type=int, default=5)
+    ap.add_argument("--top-n", type=int, default=10)
     ap.add_argument("--pool-multiplier", type=int, default=5)
     ap.add_argument("--size-anchor", type=float, default=0.5,
                     help="市值锚定权重 0~1（0=纯因子排序, 0.5=因子与小市值各半, 1=纯小市值）")
@@ -366,6 +405,92 @@ def main() -> int:
             "avg_turnover": st.get("avg_turnover"),
         })
 
+    # 成本压力: 交易成本 ×1/x2/x3（同一批持仓，不改变选股）
+    def _scale_cost(records: list[dict], mult: float) -> list[dict]:
+        out = []
+        for r in records:
+            s = dict(r["strategy"]); b = dict(r["baseline"])
+            s["net"] = s["gross"] - s["cost"] * mult
+            b["net"] = b["gross"] - b["cost"] * mult
+            out.append({"date": r["date"], "strategy": s, "baseline": b})
+        return out
+
+    cost_stress = []
+    for mult in (1.0, 2.0, 3.0):
+        st = _excess_stats(_scale_cost(records_wf, mult), "strategy", ppy)
+        cost_stress.append({
+            "cost_multiplier": mult,
+            "strategy_cumulative_net": st["strategy"].get("cumulative_return"),
+            "strategy_annualized_net": st["strategy"].get("annualized_return"),
+            "strategy_max_drawdown": st["strategy"].get("max_drawdown"),
+            "strategy_sharpe": st["strategy"].get("sharpe"),
+            "baseline_cumulative_net": st["baseline"].get("cumulative_return"),
+            "excess_cumulative": st.get("excess_cumulative"),
+        })
+
+    # Bootstrap（按调仓期有放回抽样 2000 次）：超额收益置信区间与胜出概率
+    s_net = np.array([r["strategy"]["net"] for r in records_wf], dtype=float)
+    b_net = np.array([r["baseline"]["net"] for r in records_wf], dtype=float)
+    rng = np.random.default_rng(20261228)
+    n_s = len(s_net)
+    boot_idx = rng.integers(0, n_s, size=(2000, n_s))
+    boot_s = np.prod(1.0 + s_net[boot_idx], axis=1) - 1.0
+    boot_b = np.prod(1.0 + b_net[boot_idx], axis=1) - 1.0
+    boot_exc = (1.0 + boot_s) / (1.0 + boot_b) - 1.0
+    boot_mean_exc = (s_net[boot_idx] - b_net[boot_idx]).mean(axis=1)
+    bootstrap = {
+        "n_resamples": 2000, "seed": 20261228,
+        "excess_cumulative_p5": round(float(np.percentile(boot_exc, 5)), 6),
+        "excess_cumulative_p50": round(float(np.percentile(boot_exc, 50)), 6),
+        "excess_cumulative_p95": round(float(np.percentile(boot_exc, 95)), 6),
+        "prob_excess_cumulative_gt0": round(float((boot_exc > 0).mean()), 4),
+        "excess_mean_period_p5": round(float(np.percentile(boot_mean_exc, 5)), 6),
+        "excess_mean_period_p95": round(float(np.percentile(boot_mean_exc, 95)), 6),
+        "prob_excess_mean_gt0": round(float((boot_mean_exc > 0).mean()), 4),
+    }
+
+    # 市场状态分组：按基准期收益正负、按自然年
+    def _regime(label: str, recs: list[dict]) -> dict:
+        if not recs:
+            return {"label": label, "n_periods": 0}
+        st = _excess_stats(recs, "strategy", ppy)
+        return {
+            "label": label, "n_periods": len(recs),
+            "strategy_cumulative_net": st["strategy"].get("cumulative_return"),
+            "baseline_cumulative_net": st["baseline"].get("cumulative_return"),
+            "excess_cumulative": st.get("excess_cumulative"),
+            "win_rate_vs_baseline": st.get("win_rate_vs_baseline"),
+        }
+
+    up_recs = [r for r in records_wf if r["baseline"]["net"] > 0]
+    down_recs = [r for r in records_wf if r["baseline"]["net"] <= 0]
+    by_year: dict[str, list[dict]] = {}
+    for r in records_wf:
+        by_year.setdefault(r["date"][:4], []).append(r)
+    regime = {
+        "baseline_up": _regime("基准上涨期", up_recs),
+        "baseline_down": _regime("基准下跌/持平期", down_recs),
+        "by_year": [dict(_regime(y, by_year[y]), year=y) for y in sorted(by_year)],
+    }
+
+    # 持仓数量/分散度敏感性（同一权重与候选池倍数）
+    topn_sensitivity = []
+    for tn in (5, 10):
+        rec = records_wf if tn == args.top_n else _run_strategy(
+            oos_dates, plan, factor_panels, elig_mask, fwd, mcap,
+            tn, args.pool_multiplier, cost_rate, size_anchor=args.size_anchor)
+        st = _excess_stats(rec, "strategy", ppy)
+        topn_sensitivity.append({
+            "top_n": tn,
+            "cumulative_return_net": st["strategy"].get("cumulative_return"),
+            "annualized_return_net": st["strategy"].get("annualized_return"),
+            "max_drawdown_net": st["strategy"].get("max_drawdown"),
+            "sharpe_net": st["strategy"].get("sharpe"),
+            "excess_cumulative": st.get("excess_cumulative"),
+            "win_rate_vs_baseline": st.get("win_rate_vs_baseline"),
+            "avg_turnover": st.get("avg_turnover"),
+        })
+
     # 各窗口独立统计
     for i, (weights, test_dates, _train_dates) in enumerate(details_by_win):
         w_dates = [d for d in oos_dates if d in set(test_dates)]
@@ -391,6 +516,19 @@ def main() -> int:
             [r["baseline"]["net"] for r in records_wf],
             [r["baseline"]["gross"] for r in records_wf], ppy)["net"],
         "size_anchor_sensitivity": sensitivity,
+        "cost_stress": cost_stress,
+        "bootstrap": bootstrap,
+        "regime": regime,
+        "top_n_sensitivity": topn_sensitivity,
+        "period_records": [
+            {"date": r["date"],
+             "strategy_net": round(r["strategy"]["net"], 6),
+             "strategy_gross": round(r["strategy"]["gross"], 6),
+             "strategy_turnover": round(r["strategy"]["turnover"], 4),
+             "baseline_net": round(r["baseline"]["net"], 6),
+             "baseline_gross": round(r["baseline"]["gross"], 6)}
+            for r in records_wf
+        ],
     }
 
     # 当前实盘模型: 用最近 train_periods 个调仓期（含最新可得数据）估计权重

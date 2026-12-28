@@ -8,7 +8,7 @@
       "bse"
     ],
     "min_listed_years": 1,
-    "top_n": 5,
+    "top_n": 10,
     "layer_weight_cap": 0.15,
     "single_stock_cap": 0.08,
     "factor_model": {

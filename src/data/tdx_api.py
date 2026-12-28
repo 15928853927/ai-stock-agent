@@ -302,7 +302,7 @@ def _fetch_eastmoney(code: str, adjust: str) -> pd.DataFrame:
 
 def get_adjusted(code: str, adjust: str = "qfq", db_path: str | Path | None = None,
                  start: str | None = None, end: str | None = None,
-                 verbose: bool = False) -> pd.DataFrame:
+                 verbose: bool = False, use_cache: bool = True) -> pd.DataFrame:
     """获取复权日线, 多源降级以避免东财 IP 限流。
 
     降级顺序:
@@ -311,7 +311,7 @@ def get_adjusted(code: str, adjust: str = "qfq", db_path: str | Path | None = No
       3) 东财 akshare (末位兜底; 触发限流后自动冷却 30 分钟再试)
 
     返回列含 source 字段: tencent / sina_factor / eastmoney, 便于审计。
-    结果缓存 12 小时 (adj_cache 表)。
+    结果缓存 12 小时 (adj_cache 表); use_cache=False 用于增量更新强制回源。
     """
     if adjust not in ("qfq", "hfq"):
         raise ValueError("adjust 仅支持 qfq / hfq")
@@ -322,7 +322,7 @@ def get_adjusted(code: str, adjust: str = "qfq", db_path: str | Path | None = No
         "CREATE TABLE IF NOT EXISTS adj_cache (key TEXT PRIMARY KEY, fetched_at TEXT, payload TEXT)"
     )
     row = conn.execute("SELECT fetched_at, payload FROM adj_cache WHERE key = ?", (cache_key,)).fetchone()
-    if row:
+    if use_cache and row:
         age_h = (datetime.now() - datetime.fromisoformat(row["fetched_at"])).total_seconds() / 3600
         if age_h < 12:
             cached = pd.DataFrame(json.loads(row["payload"]))
@@ -382,6 +382,19 @@ def get_adjusted(code: str, adjust: str = "qfq", db_path: str | Path | None = No
     if verbose:
         print(f"[get_adjusted] {code} {adjust} 来源={df['source'].iloc[0]} 行数={len(df)}")
     return _slice(df, start, end)
+
+
+def fetch_recent_adjusted(code: str, adjust: str = "qfq", count: int = 40) -> pd.DataFrame:
+    """只抓取最近 count 根复权日线 (腾讯单次请求, 不读写 adj_cache), 供每日增量使用。"""
+    if adjust not in ("qfq", "hfq"):
+        raise ValueError("adjust 仅支持 qfq / hfq")
+    df = _fetch_tencent(code, adjust, count=count)
+    if df.empty:
+        return df
+    df = _drop_incomplete_bar(df.sort_values("trade_date").reset_index(drop=True))
+    df["source"] = "tencent_incr"
+    keep = ["code", "market", "trade_date", "open", "high", "low", "close", "volume", "source"]
+    return df[keep]
 
 
 def _slice(df: pd.DataFrame, start: str | None, end: str | None) -> pd.DataFrame:
