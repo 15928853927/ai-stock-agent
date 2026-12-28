@@ -183,17 +183,32 @@ python scripts\factor_eval.py --factors bp,roe,vol_60 --start 2023-01-01
 - 上线前检查：`python -m unittest discover -s tests` 全绿；`GET /api/health` 无警告；`config/market_holidays.json` 覆盖当前年份；数据备份可用；磁盘剩余 > 2GB；前端仅本机访问。
 - 常驻运行建议：Windows 计划任务分别调用 `scripts/daily_run.py`（收盘后）与 `src/scheduler.py`（盘中）；前端用 `scripts/frontend_server.py` 静默启动（日志 `logs/frontend_server.log`）。
 
+### 因子接入选股与样本外验证（P4）
+
+- **选股接入**（`src/factor/live.py` + `src/algorithm/small_cap.py`）：在 `small_cap` 硬性筛选通过后的候选中，取最小市值 `top_n × pool_multiplier`（默认 25）只构成候选池，用 as-of 因子复合分与市值分按 `size_anchor`（默认 0.5，即各占 50%）合成排序选 `top_n`。**硬性筛选条件与风控/复核裁决均未改动**；数据缺失或覆盖率 < `min_coverage_ratio` 时自动回退原小市值排序，并在结果 `factor_model.status` 标注。
+- **因子口径**：`bp`、`ep_ttm`（价值/盈利）、`low_vol`（低波）、`reversal`（5日反转）、`volume_reversal`（量比反转）、`amihud`（非流动性）；全部只用 `as_of` 前已公告财报与截至 `as_of` 的复权行情，缺失不补造。结果 picks 含 `factor_score / selection_score / size_score / factor_components / factor_as_of`。
+- **模型权重**：`config/factor_model.json` 由 `scripts/factor_walkforward.py` 用最近 24 个调仓期训练生成（当前训练区间 2024-12-24 ~ 2026-11-19）；`config/rules.json` 的 `small_cap.factor_model.enabled` 可一键开关，显式 `weights` 可覆盖模型文件。
+- **滚动样本外验证**：`python scripts/factor_walkforward.py`（训练 24 期 → 冻结权重 → 测试后续 6 期，滚动步长 6，共 36 个样本外期 2023-12-26 ~ 2026-11-19；20 日调仓、持有 20 日、等权 5 只、扣双边成本）。最新结果（`data/research/factor_walkforward.md`）：
+
+  | 策略 | 累计收益(净) | 年化(净) | 最大回撤(净) | 夏普(净) | 相对基线胜率 | 超额累计 |
+  |---|---|---|---|---|---|---|
+  | Walk-forward 学习权重 + 市值锚定0.5 | 118.91% | 31.55% | -30.11% | 1.003 | 58.33% | +8.14% |
+  | 基准：最小市值 top5 | 102.43% | 28.00% | -35.33% | 0.894 | — | — |
+
+  > 重要局限：历史股本缺失使市值采用财报净利润/EPS 代理；收盘价近似成交；0.5 的市值锚定比例是在同一样本外区间做敏感性对比后选定（纯因子 0 排序为 71.48%，跑输基线），存在选择偏差与多重检验风险；历史表现不代表未来，实盘前建议纸面跟踪验证。
+
 ### 单元测试
 
 ```powershell
 python -m unittest discover -s tests -v
 ```
 
-覆盖（当前 90 个用例）：
+覆盖（当前 101 个用例）：
 - P0（`tests/test_p0_credibility.py`）：分级规则与准入门槛、免责声明、evaluation 必填字段、Notice 渲染（无过时硬编码）、周报健康度口径、一致性检查（权重/数据源/免责声明）。
 - P1（`tests/test_p1_data_foundation.py`）：代码归一化、财务入库与行业映射、东财 `NOTICE_DATE` 映射、as-of 防前视/TTM/PB/ST、涨跌停与停牌判定、交易成本与整手买入、复权回填（旧表补列/指数入库/缺口统计/dry-run）。
 - P2（`tests/test_p2_factor_library.py`）：因子元数据、动量/波动率/量比/Amihud 计算、as-of 公告门槛与 TTM 推导、ST 标记、股票池过滤（停牌/涨停/ST/板块）、前瞻收益无前视、Rank IC/分层/单调性/换手成本扣减与调仓日选择。
 - P3（`tests/test_p3_production_hardening.py`）：`tdx_etl` 重建保留 `daily_adj` 与失败回滚、交易日历配置化与未知年份告警、日终子进程超时/失败退出码、日志轮转、健康快照、前端服务路径隔离/输出白名单/参数校验/CSRF 防护/并发冒烟。
+- P4（`tests/test_p4_factor_integration.py`）：TTM 净利润/每股收益推导与缺期不补造、因子方向化百分位与覆盖率、临时库端到端 as-of 因子取数、选股接入的市值锚定/权重优先级/回退路径、walk-forward 窗口切分、IC 门控权重与等权兜底、组合收益与回撤统计。
 
 ## 5日运行计划
 

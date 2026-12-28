@@ -12,6 +12,7 @@ BASE_DIR = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(BASE_DIR))
 
 from src.algorithm import fundamentals_fetch, snapshot_input, universe_fetch
+from src.factor import live as factor_live
 
 
 def load_rules() -> dict:
@@ -123,7 +124,16 @@ def run(input_path: str = None, output_path: str = None) -> dict:
     candidates, filtered_out = filter_candidates(stocks, rules)
     filtered_out = filtered_out + missing_out  # 合并缺财务数据记录
     top_n = rules["small_cap"]["top_n"]
-    passed = candidates[:top_n]
+    # 因子复合打分仅用于候选池内排序（不改硬性筛选条件）；数据不可用时自动回退市值排序
+    factor_cfg = rules["small_cap"].get("factor_model") or {}
+    if input_path is None:
+        selection = factor_live.select_with_factor_model(
+            candidates, factor_cfg, top_n, as_of=ref_trade_date)
+        passed = selection["picked"]
+        factor_model_meta = selection["meta"]
+    else:
+        passed = candidates[:top_n]
+        factor_model_meta = {"enabled": False, "status": "disabled_input_path"}
 
     # 全市场候选池下 filtered_out 可达数千条, 输出按原因汇总 + 截断明细, 避免产物膨胀
     reason_summary = {}
@@ -135,20 +145,26 @@ def run(input_path: str = None, output_path: str = None) -> dict:
     target_weight = rules["small_cap"]["layer_weight_cap"]
     current_weight = 0.12
 
+    passed_out = []
+    for s in passed:
+        item = {
+            "code": s["code"],
+            "name": s["name"],
+            "market_cap": s.get("market_cap"),
+            "net_profit_ttm": s.get("net_profit_ttm"),
+            "pb": s.get("pb"),
+            "listed_years": s.get("listed_years"),
+            "fund_source": s.get("fund_source"),
+        }
+        for k in ("factor_score", "selection_score", "size_score",
+                  "factor_as_of", "factor_components"):
+            if k in s:
+                item[k] = s[k]
+        passed_out.append(item)
+
     result = {
         "layer": "small_cap",
-        "passed": [
-            {
-                "code": s["code"],
-                "name": s["name"],
-                "market_cap": s.get("market_cap"),
-                "net_profit_ttm": s.get("net_profit_ttm"),
-                "pb": s.get("pb"),
-                "listed_years": s.get("listed_years"),
-                "fund_source": s.get("fund_source"),
-            }
-            for s in passed
-        ],
+        "passed": passed_out,
         "candidates": len(candidates),
         "count": len(passed),
         "universe_size": len(stocks),
@@ -161,6 +177,7 @@ def run(input_path: str = None, output_path: str = None) -> dict:
         "data_source": data_source,
         "target_weight": target_weight,
         "current_weight": current_weight,
+        "factor_model": factor_model_meta,
     }
 
     if output_path is None:

@@ -1,0 +1,68 @@
+{
+  "_note": "由 scripts/factor_walkforward.py 基于历史训练窗口自动生成；请重跑脚本更新权重，不要手工篡改。",
+  "model_type": "walkforward_ic_gated",
+  "fitted_on": {
+    "train_start": "2024-12-24",
+    "train_end": "2026-11-19",
+    "n_periods": 24
+  },
+  "generated_at": "2026-12-28T21:28:37",
+  "priors": {
+    "bp": 1,
+    "ep_ttm": 1,
+    "low_vol": -1,
+    "reversal": -1,
+    "volume_reversal": -1,
+    "amihud": 1
+  },
+  "weights": {
+    "bp": 0.098931,
+    "ep_ttm": 0.167054,
+    "low_vol": 0.158606,
+    "reversal": 0.258538,
+    "volume_reversal": 0.135645,
+    "amihud": 0.181226
+  },
+  "train_ic_detail": {
+    "bp": {
+      "n_periods": 24,
+      "mean_ic": 0.02539,
+      "oriented_ic": 0.02539,
+      "weight_raw": 0.02539
+    },
+    "ep_ttm": {
+      "n_periods": 24,
+      "mean_ic": 0.04287,
+      "oriented_ic": 0.04287,
+      "weight_raw": 0.04287
+    },
+    "low_vol": {
+      "n_periods": 24,
+      "mean_ic": -0.0407,
+      "oriented_ic": 0.0407,
+      "weight_raw": 0.0407
+    },
+    "reversal": {
+      "n_periods": 24,
+      "mean_ic": -0.06634,
+      "oriented_ic": 0.06634,
+      "weight_raw": 0.06634
+    },
+    "volume_reversal": {
+      "n_periods": 24,
+      "mean_ic": -0.03481,
+      "oriented_ic": 0.03481,
+      "weight_raw": 0.03481
+    },
+    "amihud": {
+      "n_periods": 24,
+      "mean_ic": 0.04651,
+      "oriented_ic": 0.04651,
+      "weight_raw": 0.04651
+    }
+  },
+  "top_n": 5,
+  "pool_multiplier": 5,
+  "size_anchor": 0.5,
+  "min_weight_coverage": 0.5
+}

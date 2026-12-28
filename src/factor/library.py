@@ -147,25 +147,36 @@ def financial_snapshot_asof(financials: pd.DataFrame, as_of: str) -> pd.DataFram
         .groupby("code", as_index=False)
         .tail(1)
         .copy()
+        .reset_index(drop=True)
     )
-    # TTM EPS: Q4 用全年累计; 其余 = 本期累计 + 上年年报累计 - 上年同期累计
-    eps_map = ann.dropna(subset=["eps"])[["code", "report_date", "eps"]].copy()
+    latest["_rid"] = range(len(latest))
     latest["_md"] = latest["report_date"].str.slice(5)
     prev_year = latest["report_date"].str.slice(0, 4).astype(int) - 1
     latest["_prev_dec"] = prev_year.astype(str) + "-12-31"
     latest["_prev_same"] = prev_year.astype(str) + "-" + latest["_md"]
-    m_dec = eps_map.rename(columns={"report_date": "_prev_dec", "eps": "_eps_dec"})
-    m_same = eps_map.rename(columns={"report_date": "_prev_same", "eps": "_eps_same"})
-    latest = latest.merge(m_dec, on=["code", "_prev_dec"], how="left")
-    latest = latest.merge(m_same, on=["code", "_prev_same"], how="left")
-    is_q4 = latest["_md"].eq("12-31")
-    eps_ttm = np.where(
-        is_q4,
-        latest["eps"],
-        latest["eps"] + latest["_eps_dec"] - latest["_eps_same"],
-    )
-    latest["eps_ttm"] = eps_ttm
-    return latest.drop(columns=["_md", "_prev_dec", "_prev_same", "_eps_dec", "_eps_same"]).set_index("code")
+    is_q4 = latest["_md"].eq("12-31").to_numpy()
+
+    def _ttm(col: str) -> pd.Series:
+        """累计值推导 TTM: Q4 用全年; 其余 = 本期 + 上年年报 - 上年同期。缺期不补造。"""
+        if col not in ann.columns or col not in latest.columns:
+            return pd.Series(np.nan, index=latest.index, dtype="float64")
+        base = pd.to_numeric(latest[col], errors="coerce").to_numpy(dtype=float)
+        m = ann.dropna(subset=[col])[["code", "report_date", col]].copy()
+        m[col] = pd.to_numeric(m[col], errors="coerce")
+        dec = m.rename(columns={"report_date": "_prev_dec", col: "_dec"})
+        same = m.rename(columns={"report_date": "_prev_same", col: "_same"})
+        keys = latest[["_rid", "code", "_prev_dec", "_prev_same"]]
+        merged = (keys.merge(dec, on=["code", "_prev_dec"], how="left")
+                      .merge(same, on=["code", "_prev_same"], how="left")
+                      .sort_values("_rid"))
+        vals = np.where(is_q4, base, base + merged["_dec"].to_numpy(dtype=float)
+                        - merged["_same"].to_numpy(dtype=float))
+        return pd.Series(vals, index=latest.index, dtype="float64")
+
+    latest["eps_ttm"] = _ttm("eps")
+    latest["net_profit_ttm"] = _ttm("net_profit_cum")
+    latest = latest.drop(columns=["_rid", "_md", "_prev_dec", "_prev_same"])
+    return latest.set_index("code")
 
 
 def financial_factor_values(financials: pd.DataFrame, as_of: str,
