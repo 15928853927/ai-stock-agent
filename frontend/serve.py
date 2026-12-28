@@ -2,24 +2,60 @@
 serve.py — 前端面板本地服务
 启动后访问 http://localhost:8000/frontend/index.html
 
+安全默认:
+  - 默认仅监听 127.0.0.1（可用环境变量 AI_STOCK_HOST / AI_STOCK_PORT 覆盖）
+  - 静态文件仅限 frontend/ 目录；只读开放 data/output/ 下白名单产物文件
+  - 不返回通配 CORS；写操作（桌面快捷方式）仅接受带请求标识的同源 POST
+  - 所有 API 参数做类型/范围校验，异常统一返回 JSON 错误
+
 附加 API:
   /api/kline?code=sz000002&type=stock&period=day&adjust=qfq
-  /api/kline?code=128142&type=convertible
-  /api/kline?code=IC&type=futures
   /api/quote?code=sz000002&type=stock        -> 实时盘口快照
+  /api/minute?code=sz000002&type=stock&days=1
+  /api/finance?code=sz000002&type=stock
+  /api/health                                -> 数据源/磁盘/日历健康快照
+  POST /api/desktop_shortcut                 -> 生成桌面快捷方式（JSON 请求体）
 """
 import http.server
 import json
 import os
 import re
+import sys
+import threading
 import time
+import traceback
 import urllib.parse
 import urllib.request
 import webbrowser
 from pathlib import Path
 
-PORT = 8000
-PROJECT_ROOT = Path(__file__).resolve().parent.parent
+FRONTEND_DIR = Path(__file__).resolve().parent
+PROJECT_ROOT = FRONTEND_DIR.parent
+if str(PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(PROJECT_ROOT))
+
+from src.observability import health_snapshot  # noqa: E402
+
+
+def _env_int(name: str, default: int) -> int:
+    try:
+        v = int(os.environ.get(name, ""))
+        return v if 0 < v < 65536 else default
+    except ValueError:
+        return default
+
+
+HOST = (os.environ.get("AI_STOCK_HOST") or "127.0.0.1").strip() or "127.0.0.1"
+PORT = _env_int("AI_STOCK_PORT", 8000)
+OUTPUT_DIR = PROJECT_ROOT / "data" / "output"
+# 仅允许前端读取这些产物文件，避免整个 data/ 目录被静态暴露
+ALLOWED_OUTPUT_FILES = {
+    "rebalance_plan.json", "weekly_summary.json", "RISK_NOTICE.md", "USER_NOTICE.md",
+}
+ALLOWED_ASSET_TYPES = {"stock", "convertible", "futures"}
+ALLOWED_PERIODS = {"day", "week", "month"}
+ALLOWED_ADJUST = {"qfq", "hfq", "none"}
+_CODE_RE = re.compile(r"^[A-Za-z0-9.]{1,20}$")
 
 # 内存缓存: {(code, type, period, adjust): (expire_ts, payload)}
 _KLINE_CACHE: dict[tuple, tuple[float, dict]] = {}
@@ -695,9 +731,9 @@ def create_desktop_shortcut(name: str, url: str) -> dict:
     跨平台生成桌面快捷方式。
     返回 {success, platform, file_path, message}
     """
-    # 安全校验: URL 必须是 http/localhost
-    if not re.match(r"^https?://localhost(:\d+)?/", url):
-        return {"success": False, "message": "URL 安全校验失败: 仅允许 localhost http 链接"}
+    # 安全校验: URL 必须是 http(s) 的本机地址
+    if not re.match(r"^https?://(localhost|127\.0\.0\.1)(:\d+)?/", url):
+        return {"success": False, "message": "URL 安全校验失败: 仅允许本机 http 链接"}
 
     safe_name = _sanitize_filename(name)
     desktop = _get_desktop_dir()
@@ -783,12 +819,66 @@ def _create_linux_shortcut(desktop: Path, name: str, url: str) -> dict:
     }
 
 
+def _q_int(qs: dict, key: str, default: int, lo: int, hi: int) -> int:
+    raw = (qs.get(key) or [str(default)])[0]
+    try:
+        val = int(raw)
+    except (TypeError, ValueError):
+        raise ValueError(f"参数 {key} 必须为整数")
+    if not (lo <= val <= hi):
+        raise ValueError(f"参数 {key} 超出范围 [{lo}, {hi}]")
+    return val
+
+
+def _q_code(qs: dict) -> str:
+    code = (qs.get("code") or [""])[0].strip()
+    if not code:
+        raise ValueError("missing code")
+    if not _CODE_RE.fullmatch(code):
+        raise ValueError("参数 code 格式非法")
+    return code
+
+
+def _q_asset_type(qs: dict) -> str:
+    asset_type = (qs.get("type") or ["stock"])[0].strip()
+    if asset_type not in ALLOWED_ASSET_TYPES:
+        raise ValueError("参数 type 非法")
+    return asset_type
+
+
 class Handler(http.server.SimpleHTTPRequestHandler):
+    timeout = 15  # 单连接读超时, 避免慢连接长期占用线程
+    server_version = "AIStockPanel/1.1"
+
     def __init__(self, *args, **kwargs):
-        super().__init__(*args, directory=str(PROJECT_ROOT), **kwargs)
+        # 静态根目录固定为 frontend/, 任何情况下都不暴露项目根目录
+        super().__init__(*args, directory=str(FRONTEND_DIR), **kwargs)
+
+    def _same_origin(self) -> bool:
+        origin = self.headers.get("Origin")
+        if not origin:
+            return True
+        try:
+            op = urllib.parse.urlparse(origin)
+        except ValueError:
+            return False
+        return op.netloc == (self.headers.get("Host") or "") and op.scheme in ("http", "https")
 
     def end_headers(self):
-        self.send_header('Access-Control-Allow-Origin', '*')
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("X-Frame-Options", "DENY")
+        self.send_header("Referrer-Policy", "no-referrer")
+        self.send_header("Cache-Control", "no-store")
+        self.send_header(
+            "Content-Security-Policy",
+            "default-src 'self'; script-src 'self' 'unsafe-inline'; "
+            "style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'",
+        )
+        if self._same_origin():
+            origin = self.headers.get("Origin")
+            if origin:
+                self.send_header("Access-Control-Allow-Origin", origin)
+                self.send_header("Vary", "Origin")
         super().end_headers()
 
     def _send_json(self, obj: dict, status: int = 200):
@@ -799,81 +889,210 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
-    def do_GET(self):
+    def _send_file(self, path: Path, content_type: str):
+        data = path.read_bytes()
+        self.send_response(200)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def _serve_frontend(self, rel: str) -> None:
+        rel = urllib.parse.unquote(rel)
+        if not rel or "\\" in rel or "\x00" in rel:
+            raise ValueError("无效的静态资源路径")
+        parts = Path(rel).parts
+        if any(part in ("..", "") for part in parts) or rel.startswith("/"):
+            self._send_json({"error": "not found"}, status=404)
+            return
+        target = (FRONTEND_DIR / rel).resolve()
+        try:
+            target.relative_to(FRONTEND_DIR.resolve())
+        except ValueError:
+            self._send_json({"error": "not found"}, status=404)
+            return
+        if not target.is_file():
+            self._send_json({"error": "not found"}, status=404)
+            return
+        self.path = "/" + rel
+        super().do_GET()
+
+    def _route_get(self) -> None:
         parsed = urllib.parse.urlparse(self.path)
+        path = urllib.parse.unquote(parsed.path)
         qs = urllib.parse.parse_qs(parsed.query)
 
-        if parsed.path == "/api/kline":
-            code = (qs.get("code") or [""])[0]
-            asset_type = (qs.get("type") or ["stock"])[0]
-            period = (qs.get("period") or ["day"])[0]
-            adjust = (qs.get("adjust") or ["qfq"])[0]
-            overlay = int((qs.get("overlay") or ["0"])[0])
-            if not code:
-                self._send_json({"error": "missing code"}, status=400)
-                return
-            payload = get_kline(code, asset_type, period, adjust, overlay)
+        if path == "/":
+            self.send_response(302)
+            self.send_header("Location", "/frontend/index.html")
+            self.end_headers()
+            return
+
+        if path == "/api/health":
+            snap = health_snapshot()
+            status = 200 if snap.get("status") == "ok" else 503
+            self._send_json(snap, status=status)
+            return
+
+        if path == "/api/desktop_shortcut":
+            self._send_json({"success": False, "message": "请使用 POST 请求"}, status=405)
+            return
+
+        if path in ("/api/kline", "/api/quote", "/api/minute", "/api/finance"):
+            code = _q_code(qs)
+            asset_type = _q_asset_type(qs)
+            if path == "/api/kline":
+                period = (qs.get("period") or ["day"])[0]
+                adjust = (qs.get("adjust") or ["qfq"])[0]
+                if period not in ALLOWED_PERIODS:
+                    raise ValueError("参数 period 非法")
+                if adjust not in ALLOWED_ADJUST:
+                    raise ValueError("参数 adjust 非法")
+                overlay = _q_int(qs, "overlay", 0, 0, 1)
+                payload = get_kline(code, asset_type, period, adjust, overlay)
+            elif path == "/api/quote":
+                payload = get_quote(code, asset_type)
+            elif path == "/api/minute":
+                days = _q_int(qs, "days", 1, 1, 5)
+                payload = get_minute(code, asset_type, days)
+            else:
+                payload = get_finance(code, asset_type)
             status = 200 if "error" not in payload else 502
             self._send_json(payload, status=status)
             return
 
-        if parsed.path == "/api/quote":
-            code = (qs.get("code") or [""])[0]
-            asset_type = (qs.get("type") or ["stock"])[0]
-            if not code:
-                self._send_json({"error": "missing code"}, status=400)
+        if path.startswith("/data/output/"):
+            name = path[len("/data/output/"):]
+            if name not in ALLOWED_OUTPUT_FILES:
+                self._send_json({"error": "not found"}, status=404)
                 return
-            payload = get_quote(code, asset_type)
-            status = 200 if "error" not in payload else 502
-            self._send_json(payload, status=status)
+            fp = (OUTPUT_DIR / name).resolve()
+            try:
+                fp.relative_to(OUTPUT_DIR.resolve())
+            except ValueError:
+                self._send_json({"error": "not found"}, status=404)
+                return
+            if not fp.is_file():
+                self._send_json({"error": "not found"}, status=404)
+                return
+            ctype = ("application/json; charset=utf-8" if name.endswith(".json")
+                     else "text/markdown; charset=utf-8")
+            self._send_file(fp, ctype)
             return
 
-        if parsed.path == "/api/minute":
-            code = (qs.get("code") or [""])[0]
-            asset_type = (qs.get("type") or ["stock"])[0]
-            days = int((qs.get("days") or ["1"])[0])
-            if not code:
-                self._send_json({"error": "missing code"}, status=400)
-                return
-            payload = get_minute(code, asset_type, days)
-            status = 200 if "error" not in payload else 502
-            self._send_json(payload, status=status)
+        if path.startswith("/frontend/"):
+            self._serve_frontend(path[len("/frontend/"):])
             return
 
-        if parsed.path == "/api/finance":
-            code = (qs.get("code") or [""])[0]
-            asset_type = (qs.get("type") or ["stock"])[0]
-            if not code:
-                self._send_json({"error": "missing code"}, status=400)
-                return
-            payload = get_finance(code, asset_type)
-            status = 200 if "error" not in payload else 502
-            self._send_json(payload, status=status)
-            return
+        self._send_json({"error": "not found"}, status=404)
 
-        if parsed.path == "/api/desktop_shortcut":
-            name = (qs.get("name") or ["AI炒股面板"])[0]
-            url = (qs.get("url") or [""])[0]
+    def do_GET(self):
+        try:
+            self._route_get()
+        except ValueError as e:
+            self._send_json({"error": str(e)}, status=400)
+        except Exception:
+            traceback.print_exc()
+            try:
+                self._send_json({"error": "内部服务错误"}, status=500)
+            except Exception:
+                pass
+
+    def do_POST(self):
+        parsed = urllib.parse.urlparse(self.path)
+        try:
+            if parsed.path != "/api/desktop_shortcut":
+                self._send_json({"error": "not found"}, status=404)
+                return
+            if not self._same_origin():
+                self._send_json({"success": False, "message": "来源校验失败"}, status=403)
+                return
+            if self.headers.get("X-Requested-With") != "ai-stock-panel":
+                self._send_json({"success": False, "message": "缺少请求标识"}, status=403)
+                return
+            length = int(self.headers.get("Content-Length") or 0)
+            if length <= 0 or length > 4096:
+                raise ValueError("请求体长度非法")
+            body = json.loads(self.rfile.read(length).decode("utf-8"))
+            if not isinstance(body, dict):
+                raise ValueError("请求体需为 JSON 对象")
+            name = str(body.get("name") or "AI炒股面板")
+            url = str(body.get("url") or "")
             if not url:
-                self._send_json({"success": False, "message": "缺少 url 参数"}, status=400)
-                return
+                raise ValueError("缺少 url 参数")
             payload = create_desktop_shortcut(name, url)
-            status = 200 if payload.get("success") else 500
+            if payload.get("success"):
+                status = 200
+            elif "安全校验" in payload.get("message", ""):
+                status = 400
+            else:
+                status = 500
             self._send_json(payload, status=status)
-            return
+        except (ValueError, json.JSONDecodeError) as e:
+            self._send_json({"success": False, "message": f"参数错误: {e}"}, status=400)
+        except Exception:
+            traceback.print_exc()
+            try:
+                self._send_json({"success": False, "message": "内部服务错误"}, status=500)
+            except Exception:
+                pass
 
-        super().do_GET()
+    def do_OPTIONS(self):
+        self.send_response(204)
+        self.send_header("Allow", "GET, POST, OPTIONS")
+        self.end_headers()
+
+
+class BoundedThreadingHTTPServer(http.server.ThreadingHTTPServer):
+    """带并发上限的本地 HTTP 服务（默认最多 64 个处理线程）。"""
+    daemon_threads = True
+    allow_reuse_address = True
+    request_queue_size = 64
+
+    def __init__(self, server_address, handler_cls, max_workers: int = 64):
+        super().__init__(server_address, handler_cls)
+        self._workers = threading.BoundedSemaphore(max_workers)
+
+    def process_request(self, request, client_address):
+        if not self._workers.acquire(blocking=False):
+            try:
+                request.sendall(
+                    b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\n"
+                    b"Connection: close\r\n\r\n"
+                )
+            except OSError:
+                pass
+            self.shutdown_request(request)
+            return
+        try:
+            super().process_request(request, client_address)
+        except Exception:
+            self._workers.release()
+            raise
+
+    def process_request_thread(self, request, client_address):
+        try:
+            super().process_request_thread(request, client_address)
+        finally:
+            self._workers.release()
+
+
+def create_server(host: str | None = None, port: int | None = None,
+                  max_workers: int = 64) -> BoundedThreadingHTTPServer:
+    """创建服务实例（host/port 可覆盖，测试可传 port=0 使用临时端口）。"""
+    bind_host = host if host is not None else HOST
+    bind_port = int(port if port is not None else PORT)
+    return BoundedThreadingHTTPServer((bind_host, bind_port), Handler, max_workers=max_workers)
 
 
 if __name__ == '__main__':
-    # ThreadingHTTPServer: 每条连接独立线程处理, 避免浏览器 keep-alive 连接阻塞后续请求
-    with http.server.ThreadingHTTPServer(("", PORT), Handler) as httpd:
-        httpd.daemon_threads = True
-        url = f"http://localhost:{PORT}/frontend/index.html"
-        print(f"前端面板已启动: {url}")
-        print(f"项目根目录: {PROJECT_ROOT}")
-        print(f"K线 API: http://localhost:{PORT}/api/kline?code=sz000002&type=stock")
-        print(f"盘口 API: http://localhost:{PORT}/api/quote?code=sz000002&type=stock")
+    with create_server() as httpd:
+        actual_port = httpd.server_address[1]
+        shown_host = "localhost" if HOST in ("127.0.0.1", "0.0.0.0") else HOST
+        url = f"http://{shown_host}:{actual_port}/frontend/index.html"
+        print(f"前端面板已启动: {url} (监听 {HOST}:{actual_port})")
+        print(f"K线 API: http://{shown_host}:{actual_port}/api/kline?code=sz000002&type=stock")
+        print(f"健康检查: http://{shown_host}:{actual_port}/api/health")
         print("按 Ctrl+C 停止服务")
         try:
             # AI_STOCK_NO_BROWSER=1 时静默启动(供开机自启计划任务使用), 不自动打开浏览器

@@ -1,8 +1,9 @@
 # AI 炒股智能体 (ai-stock-agent)
 
-三层增强组合的最小可运行闭环示例：小市值股票层 + 可转债双低层 + 期指基差层。
-本项目 **不接入真实券商接口、不执行真实交易、不联网抓取实时行情**，
-所有输入均为本地 `data/input` 下的 JSON 示例文件。
+三层增强组合（小市值股票 + 可转债双低 + 期指基差）的选股与投研系统：
+实时行情/财务数据通过公开网络接口与本地通达信数据获取，所有数据带 `source` 标注；
+含 P0 输出可信度分级、P1 as-of 投研数据底座、P2 因子库、P3 生产加固。
+本项目**不接入券商接口、不执行真实交易**，输出仅用于研究参考，不构成投资建议。
 
 ## 目录结构
 
@@ -148,16 +149,51 @@ python scripts\factor_eval.py --factors bp,roe,vol_60 --start 2023-01-01
 - 2026-12-28 真实数据实测（2022-01-04 ~ 2026-11-19，60 期，平均每期约 4,960 只）：`bp` IC +0.0806（t=3.66）、`vol_60` IC −0.0950（t=−3.32）、`amihud_60` IC +0.0681（t=3.53）与先验方向一致；`mom_20/60/120` IC 为负（该样本期呈反转特征）与动量先验相反；`roe`、`revenue_yoy`、`net_profit_yoy` 的 IC 接近 0。仅历史统计，不构成投资建议。
 - 已知缺口：缺少股本/自由流通市值历史数据，未构建规模与换手率因子；ST 历史仅覆盖财报披露期（季度级）；涨停为近似判定；股票池仅含 2021 年后本地有行情的证券，存在幸存者偏差。
 
+### 生产加固与部署（P3）
+
+**1. 数据安全**
+- `src.data.tdx_etl` 改为"临时库 `.building` 构建 + 单事务原子替换基础表"：重建 `daily/symbols/trading_calendar` 时**保留 `daily_adj` 等扩展表**，失败自动回滚，不会清空复权回填数据（[tdx_etl.py](src/data/tdx_etl.py)）。
+- 首次部署/换机数据初始化顺序：
+  ```powershell
+  python -m src.data.tdx_etl --vipdoc C:/new_tdx64/vipdoc
+  python scripts\tdx_backfill.py --board sh_main --start 2021-01-01   # 五个板块依次执行
+  python scripts\fetch_financials.py
+  python scripts\factor_eval.py
+  ```
+- 需预留至少 20GB 磁盘（`data/tdx/tdx.db` 约 10GB）；建议定期备份 `data/tdx/tdx.db` 与 `data/research/research.db`。
+
+**2. 前端服务安全默认**
+- 默认仅监听 `127.0.0.1:8000`，可用 `AI_STOCK_HOST` / `AI_STOCK_PORT` 覆盖（不建议对外网暴露）。
+- 静态文件仅服务 `frontend/` 目录；`data/output/` 仅开放白名单文件（`rebalance_plan.json`、`weekly_summary.json`、`RISK_NOTICE.md`、`USER_NOTICE.md`）；`config/`、`logs/`、`data/tdx`、`data/research` 一律 404。
+- 移除通配 CORS，仅同源回显；为响应增加 `X-Content-Type-Options`、`X-Frame-Options`、`Referrer-Policy`、`CSP`、`Cache-Control: no-store`。
+- 桌面快捷方式改为 `POST /api/desktop_shortcut`（JSON 请求体 + `X-Requested-With: ai-stock-panel` + 同源校验 + 本机 URL 校验），避免 GET/CSRF 触发本地写文件。
+- API 参数统一校验（`code/type/period/adjust/overlay/days`），异常返回 JSON 400/500，不再出现空响应；服务并发上限 64 线程，超限返回 503。
+
+**3. 交易日历与监控可观测性**
+- 休市日外置到 `config/market_holidays.json`（当前已配置 2026 年），`src/scheduler.py` 按 mtime 热加载；**每年初需更新下一年度休市安排**，未配置年份会按工作日回退并在日志与 `/api/health` 告警（`holiday_year_unconfigured`）。
+- 健康检查：`GET /api/health`，返回数据源（`daily_adj`/研报库最新日期）、产物新鲜度、磁盘剩余、交易日历配置与 `status/warnings`；异常时 HTTP 503。
+  ```powershell
+  curl http://127.0.0.1:8000/api/health
+  ```
+- 日志轮转：`src/observability.py` 提供 5MB × 3 份自动轮转，已接入 `scheduler`、`daily_run`、`tdx_backfill`、`fetch_financials`、`factor_eval`。
+- `scripts/daily_run.py` 子进程均带超时保护（环境变量 `AI_STOCK_MAIN_TIMEOUT` 默认 900s、`AI_STOCK_ETL_TIMEOUT` 3600s、`AI_STOCK_WEEKLY_TIMEOUT` 300s），任一步失败或超时返回非 0 退出码，便于计划任务告警。
+
+**4. 依赖与上线检查清单**
+- 依赖见 `requirements.txt`（Python 3.12，已固定实测版本）：`numpy/pandas/requests/akshare/wmshare`；`ashareapi/schedule` 为可选备源。
+- 上线前检查：`python -m unittest discover -s tests` 全绿；`GET /api/health` 无警告；`config/market_holidays.json` 覆盖当前年份；数据备份可用；磁盘剩余 > 2GB；前端仅本机访问。
+- 常驻运行建议：Windows 计划任务分别调用 `scripts/daily_run.py`（收盘后）与 `src/scheduler.py`（盘中）；前端用 `scripts/frontend_server.py` 静默启动（日志 `logs/frontend_server.log`）。
+
 ### 单元测试
 
 ```powershell
 python -m unittest discover -s tests -v
 ```
 
-覆盖：
+覆盖（当前 90 个用例）：
 - P0（`tests/test_p0_credibility.py`）：分级规则与准入门槛、免责声明、evaluation 必填字段、Notice 渲染（无过时硬编码）、周报健康度口径、一致性检查（权重/数据源/免责声明）。
 - P1（`tests/test_p1_data_foundation.py`）：代码归一化、财务入库与行业映射、东财 `NOTICE_DATE` 映射、as-of 防前视/TTM/PB/ST、涨跌停与停牌判定、交易成本与整手买入、复权回填（旧表补列/指数入库/缺口统计/dry-run）。
 - P2（`tests/test_p2_factor_library.py`）：因子元数据、动量/波动率/量比/Amihud 计算、as-of 公告门槛与 TTM 推导、ST 标记、股票池过滤（停牌/涨停/ST/板块）、前瞻收益无前视、Rank IC/分层/单调性/换手成本扣减与调仓日选择。
+- P3（`tests/test_p3_production_hardening.py`）：`tdx_etl` 重建保留 `daily_adj` 与失败回滚、交易日历配置化与未知年份告警、日终子进程超时/失败退出码、日志轮转、健康快照、前端服务路径隔离/输出白名单/参数校验/CSRF 防护/并发冒烟。
 
 ## 5日运行计划
 

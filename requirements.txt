@@ -1,9 +1,15 @@
-# ai-stock-agent dependencies (pure stdlib required for minimal loop)
-# Standard library only by design: json, os, sys, pathlib, datetime
-# Optional packages if you want to extend:
-# requests>=2.31.0
+# ai-stock-agent 运行依赖（Python 3.12；下列版本为当前验证通过的实测版本）
+# 安装: python -m pip install -r requirements.txt
 
-# 实时行情增量开发
-ashareapi>=0.1.0      # 备源行情 (免费端点, 无需 Key)
-schedule>=1.2.0       # 定时调度入口 (src/scheduler.py)
-wmshare>=4.37.0       # 财务数据匿名/凭证通道 (src/algorithm/snapshot_input.py)
+# 核心数据处理（回测 / 复权回填 / 因子库 / as-of 查询必需）
+numpy==2.5.5
+pandas==3.1.2
+requests==2.34.2
+
+# 行情/财务数据源（带多源降级；缺失时部分数据源会回退，但完整功能需安装）
+akshare==1.20.78
+wmshare==4.37.8
+
+# 可选备源/扩展（当前主链路不依赖，需要时再安装）
+# ashareapi>=0.1.0
+# schedule>=1.2.0

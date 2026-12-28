@@ -36,6 +36,7 @@ sys.path.insert(0, str(BASE_DIR))
 from src.backtest import costs  # noqa: E402
 from src.factor import evaluate, library  # noqa: E402
 from src.data import research_db  # noqa: E402
+from src.observability import append_log  # noqa: E402
 
 TDX_DB = BASE_DIR / "data" / "tdx" / "tdx.db"
 RESEARCH_DB = research_db.RESEARCH_DB
@@ -46,9 +47,7 @@ LOG_PATH = BASE_DIR / "logs" / "factor_eval.log"
 def _log(msg: str) -> None:
     line = f"[{datetime.now().isoformat(timespec='seconds')}] {msg}"
     print(line, flush=True)
-    LOG_PATH.parent.mkdir(parents=True, exist_ok=True)
-    with open(LOG_PATH, "a", encoding="utf-8") as f:
-        f.write(line + "\n")
+    append_log(LOG_PATH, line)
 
 
 def load_price_matrices(db_path: str | Path) -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame]:

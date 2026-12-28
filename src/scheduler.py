@@ -16,6 +16,8 @@ from pathlib import Path
 BASE_DIR = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(BASE_DIR))
 
+from src.observability import HOLIDAY_CONFIG, append_log, load_holiday_config  # noqa: E402
+
 LOG_PATH = BASE_DIR / "logs" / "scheduler.log"
 HISTORY_PATH = BASE_DIR / "logs" / "run_history.jsonl"
 LOG_PATH.parent.mkdir(parents=True, exist_ok=True)
@@ -24,37 +26,52 @@ HISTORY_PATH.parent.mkdir(parents=True, exist_ok=True)
 REFRESH_SECONDS = 60  # 与 config/watchlist.json 保持一致
 MAX_RETRY = 3  # 取数失败最大重试次数
 
-# 2026 年 A 股法定节假日 (简化列表, 覆盖剩余交易日)
-HOLIDAYS_2026 = {
-    "2026-01-01", "2026-02-16", "2026-02-17", "2026-02-18",
-    "2026-02-19", "2026-02-20", "2026-02-21", "2026-02-22",
-    "2026-04-04", "2026-04-05", "2026-04-06",
-    "2026-05-01", "2026-05-02", "2026-05-03", "2026-05-04", "2026-05-05",
-    "2026-06-19", "2026-06-20", "2026-06-21",
-    "2026-09-25", "2026-09-26", "2026-09-27",
-    "2026-10-01", "2026-10-02", "2026-10-03", "2026-10-04",
-    "2026-10-05", "2026-10-06", "2026-10-07",
-}
+# 休市日配置缓存: 配置更新后按 mtime 自动热加载
+_holiday_cache: dict = {"mtime": None, "dates": set(), "years": set()}
+_unknown_year_warned: set[str] = set()
+
+
+def _holiday_data() -> tuple[set[str], set[str]]:
+    global _holiday_cache
+    path = Path(HOLIDAY_CONFIG)
+    try:
+        mtime = path.stat().st_mtime
+    except OSError:
+        mtime = None
+    if _holiday_cache["mtime"] != mtime:
+        dates, years = load_holiday_config(path)
+        _holiday_cache = {"mtime": mtime, "dates": dates, "years": years}
+    return _holiday_cache["dates"], _holiday_cache["years"]
+
+
+def configured_holiday_years() -> set[str]:
+    """返回 config/market_holidays.json 已配置的年份集合。"""
+    return set(_holiday_data()[1])
 
 
 def _log(msg: str):
     line = f"[{datetime.now().isoformat(timespec='seconds')}] {msg}"
     print(line, flush=True)
-    try:
-        with open(LOG_PATH, "a", encoding="utf-8") as f:
-            f.write(line + "\n")
-    except Exception:
-        pass  # 日志写失败不影响主循环
+    append_log(LOG_PATH, line)
 
 
 def is_trading_day(now: datetime = None) -> bool:
-    """判断是否为 A 股交易日 (排除周末 + 法定节假日)"""
+    """判断是否为 A 股交易日 (周末 + 配置的休市日排除)。
+
+    若当前年份未在 config/market_holidays.json 中配置，会记录一次告警并按工作日
+    回退（避免系统在配置更新前停摆）。
+    """
     now = now or datetime.now()
     if now.weekday() >= 5:  # 周六周日
         return False
     date_str = now.strftime("%Y-%m-%d")
-    if date_str in HOLIDAYS_2026:
+    holidays, years = _holiday_data()
+    if date_str in holidays:
         return False
+    year = str(now.year)
+    if year not in years and year not in _unknown_year_warned:
+        _unknown_year_warned.add(year)
+        _log(f"[告警] 交易日历未配置 {year} 年休市日, 暂按工作日判断; 请更新 {HOLIDAY_CONFIG.name}")
     return True
 
 

@@ -120,15 +120,68 @@ def clean_day_frame(df: pd.DataFrame) -> tuple[pd.DataFrame, int]:
     return df, dropped
 
 
-def build(vipdoc: Path, db_path: Path, report_dir: Path) -> dict:
-    t0 = time.time()
-    db_path.parent.mkdir(parents=True, exist_ok=True)
-    report_dir.mkdir(parents=True, exist_ok=True)
-    if db_path.exists():
-        db_path.unlink()
+BASE_TABLES = ("daily", "trading_calendar", "symbols")
+BASE_INDEXES = ("idx_daily_date", "idx_daily_market", "idx_symbols_board")
 
-    conn = sqlite3.connect(str(db_path))
-    conn.execute("PRAGMA journal_mode=WAL")
+
+def _cleanup_stage(stage_path: Path) -> None:
+    for suffix in ("", "-wal", "-shm", "-journal", ".building"):
+        p = Path(str(stage_path) + suffix)
+        if p.exists():
+            try:
+                p.unlink()
+            except OSError:
+                pass
+
+
+def _exec_statements(conn: sqlite3.Connection, script: str) -> None:
+    for stmt in script.split(";"):
+        stmt = stmt.strip()
+        if stmt:
+            conn.execute(stmt)
+
+
+def _replace_base_tables(stage_path: Path, target_path: Path) -> None:
+    """把 stage 库的基础表原子替换进正式库，保留 daily_adj 等扩展表。
+
+    - 在单事务内完成，失败自动回滚，正式库原有基础表不受影响
+    - 正式库不存在时直接移动 stage 文件
+    """
+    if not target_path.exists():
+        stage_path.replace(target_path)
+        return
+    conn = sqlite3.connect(str(target_path), timeout=30.0)
+    try:
+        conn.execute("PRAGMA busy_timeout=30000")
+        conn.execute("ATTACH DATABASE ? AS stage", (str(stage_path),))
+        try:
+            conn.execute("BEGIN IMMEDIATE")
+            for idx in BASE_INDEXES:
+                conn.execute(f"DROP INDEX IF EXISTS main.{idx}")
+            for table in BASE_TABLES:
+                conn.execute(f"DROP TABLE IF EXISTS main.{table}")
+            _exec_statements(conn, DDL)
+            for table in BASE_TABLES:
+                conn.execute(f"INSERT INTO main.{table} SELECT * FROM stage.{table}")
+            _exec_statements(conn, INDEXES)
+            conn.commit()
+        except Exception:
+            conn.rollback()
+            raise
+        finally:
+            try:
+                conn.execute("DETACH DATABASE stage")
+            except sqlite3.Error:
+                pass
+    finally:
+        conn.close()
+
+
+def _build_into_stage(vipdoc: Path, stage_path: Path) -> dict:
+    """清洗并写入临时库文件（不触碰正式库；失败也不影响现有数据）。"""
+    t0 = time.time()
+    conn = sqlite3.connect(str(stage_path))
+    conn.execute("PRAGMA journal_mode=OFF")
     conn.execute("PRAGMA synchronous=OFF")
     conn.execute("PRAGMA cache_size=-200000")
     conn.executescript(DDL)
@@ -270,14 +323,26 @@ def build(vipdoc: Path, db_path: Path, report_dir: Path) -> dict:
     conn.executescript(INDEXES)
     conn.commit()
     conn.execute("PRAGMA optimize")
+    conn.close()
 
     stats["by_market"] = dict(stats["by_market"])
     stats["by_board"] = dict(stats["by_board"])
     stats["elapsed_seconds"] = round(time.time() - t0, 1)
+    return stats
+
+
+def build(vipdoc: Path, db_path: Path, report_dir: Path) -> dict:
+    """重建基础表并原子替换进正式库，保留 daily_adj 等扩展表。"""
+    db_path.parent.mkdir(parents=True, exist_ok=True)
+    report_dir.mkdir(parents=True, exist_ok=True)
+    stage_path = db_path.with_name(db_path.name + ".building")
+    _cleanup_stage(stage_path)
+    try:
+        stats = _build_into_stage(vipdoc, stage_path)
+        _replace_base_tables(stage_path, db_path)
+    finally:
+        _cleanup_stage(stage_path)
     stats["db_size_mb"] = round(db_path.stat().st_size / 1024 / 1024, 1)
-
-    conn.close()
-
     (report_dir / "quality_report.json").write_text(
         json.dumps(stats, ensure_ascii=False, indent=2), encoding="utf-8"
     )

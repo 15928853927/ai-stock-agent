@@ -26,6 +26,7 @@ BASE_DIR = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(BASE_DIR))
 
 from src.data.tdx_api import get_adjusted, get_universe, load_daily  # noqa: E402
+from src.observability import append_log  # noqa: E402
 
 DB_PATH = BASE_DIR / "data" / "tdx" / "tdx.db"
 LOG_PATH = BASE_DIR / "logs" / "tdx_backfill.log"
@@ -62,9 +63,7 @@ def ensure_schema(conn: sqlite3.Connection) -> None:
 def _log(msg: str) -> None:
     line = f"[{datetime.now().isoformat(timespec='seconds')}] {msg}"
     print(line, flush=True)
-    LOG_PATH.parent.mkdir(parents=True, exist_ok=True)
-    with open(LOG_PATH, "a", encoding="utf-8") as f:
-        f.write(line + "\n")
+    append_log(LOG_PATH, line)
 
 
 def _recently_done(conn: sqlite3.Connection, code: str, days: int = 7) -> bool:
