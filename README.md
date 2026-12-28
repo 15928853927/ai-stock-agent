@@ -46,6 +46,11 @@ python scripts\weekly_summary.py
 
 输出 `data/output/weekly_summary.json`，统计 veto 天数、picks 变化次数、数据源健康度。
 
+**健康度口径（D10 修复）**：以最近一条有效交易日记录的数据源为准——
+GREEN = 最近记录非回退；若最近记录回退：最近 5 个交易日全部回退且属于已知持续层 → YELLOW，
+否则 RED。历史回退天数保留在 `data_source_fallback_days` / `total_fallback_days` 做透明展示，
+不再把已切真实源的层永久钉在 RED/YELLOW。周报生成后会自动跑一致性自检（`logs/consistency_check.log`）。
+
 ### 输出产物
 
 - `data/output/small_cap_result.json`
@@ -54,8 +59,85 @@ python scripts\weekly_summary.py
 - `data/output/review_result.json`
 - `data/output/rebalance_plan.json` 或 `logs/veto_log.json`
 - `data/output/RISK_NOTICE.md`（风险提示，每次覆写）
+- `data/output/USER_NOTICE.md`（用户提示，每次覆写）
 - `data/output/weekly_summary.json`（周报，每次覆写）
 - `logs/run_history.jsonl`（运行历史，只追加）
+- `logs/consistency_check.log`（一致性自检，JSON Lines 只追加）
+
+### 输出可信度约束（P0）
+
+- **免责声明**：`src/notice_policy.py` 为唯一来源，`RISK_NOTICE.md` / `USER_NOTICE.md` / 前端页面 / `rebalance_plan.json.conclusion` 全部带出。
+- **结论分级**（`rebalance_plan.json.conclusion.level`，同时写入两份 Notice）：
+  - `actionable`：数据真实、该层回测验证通过、组合回测 `conclusion_validity=full`、前瞻记录 ≥60 交易日、无严重风险标记；
+  - `eligible`：数据真实且满足硬门槛，但回测验证/前瞻记录尚不充分（当前状态）；
+  - `research_watch`：数据源回退、模拟数据、定位不符或存在严重风险标记，不构成参考；
+  - `no_conclusion`：没有标的通过硬门槛。
+- **每条研究提示必带**：`data_as_of`（数据截至）、`data_sources`（来源）、`data_gaps`（数据缺口）、`invalidation`（失效条件）、`confidence`（置信度）、`grade` + `grade_reasons`。
+- **一致性自检**（`src/consistency.py`）：检查数据源与 `input_source` 是否矛盾、候选池计数、过滤汇总、排除板块未泄漏、权重合计=1、评估字段完整、Notice 含免责声明、周报健康度与最新记录一致；只告警不改产物，写 `logs/consistency_check.log`。
+- **动态文案**：`USER_NOTICE.md` 的 TODO、回测有效性、增强过滤触发数、期指分位均由当前产物生成，不再写死历史示例（如旧示例标的/美锦转债）。
+
+### 投研数据底座（P1）
+
+P1 为回测/研究提供**无前视偏差**的投研基础数据，独立于交易信号逻辑，不改变 `small_cap` / `convertible` / `futures_basis` 的筛选规则与 `risk_gate` 裁决。
+
+**1. 季度财务 + 行业分类（研报库 `data/research/research.db`）**
+
+```powershell
+python scripts\fetch_financials.py                 # 默认抓取 2020-03-31 至今全部已结束季报（断点续跑）
+python scripts\fetch_financials.py --quarters 2025-09-30 --force
+python scripts\fetch_financials.py --dry-run
+```
+
+- 数据源：东财业绩报表接口 `RPT_LICO_FN_CPD`（`source=eastmoney.RPT_LICO_FN_CPD`），每季度全市场一次。
+- **公告日期取 `NOTICE_DATE`**（akshare `stock_yjbb_em` 把 `UPDATE_DATE` 误标为「最新公告日期」，会把公告日系统性后移；仅在主源失败时降级 akshare 并在 `fetch_log.message` 标注）。
+- 表 `financials`：`code, report_date, announce_date, name, eps, revenue, revenue_yoy, net_profit_cum(累计), net_profit_yoy, bps, roe, ocfps, gross_margin, industry, source, fetched_at`，主键 `(code, report_date)`；`fetch_log` 记录每期抓取审计。
+- 行业分类取每只证券最近一期非空 `industry`（`research_db.latest_industry_map`，支持 as-of）。
+- 已落库实测：27 个报告期（2020-03-31 ~ 2026-09-30），223,686 行，覆盖 11,600 个代码（含北交所/新三板），`announce_date < report_date` 为 0 条。
+
+**2. as-of 时点访问层（`src/data/asof.py`）**
+
+```python
+from src.data import asof
+asof.get_fundamentals_asof(conn, "sz000002", "2024-06-28", price=7.0)  # 最新已公告报告 + TTM 净利润 + PB
+asof.get_fundamentals_batch_asof(["sz000002"], "2024-06-28", prices={"sz000002": 7.0})
+asof.asof_st(conn, "sz000002", "2024-06-28")          # True/False/None(未知)
+asof.asof_daily("sz000002", "2024-06-28", limit=60)   # 不复权日线切片
+asof.asof_adjusted("sz000002", "2024-06-28", adjust="qfq")  # 复权日线切片（来自 daily_adj）
+asof.asof_tradable("sz000002", "2024-06-28")          # 停牌/涨跌停/可买可卖判定
+```
+
+- 防前视门槛：财务只取 `announce_date IS NOT NULL AND announce_date <= as_of`；行情只取 `trade_date <= as_of`。
+- TTM 净利润：Q4 用全年累计；其余 = 本期累计 + 上年年报累计 − 上年同期累计；缺期返回 `None` 且 `ttm_status=incomplete`（不猜测）。
+- ST 判定：优先 `name_history` 带区间记录；否则取 as-of 可得最近财报的股票简称是否含 `ST/*ST`；都没有返回 `None`（未知）。
+
+**3. 交易规则与成本（`src/data/market_rules.py`、`src/backtest/costs.py`、`config/trading_cost.json`）**
+
+- 涨跌幅限制：主板 10%（ST/*ST 5%）、创业板/科创板 20%、北交所 30%；涨跌停价按昨收四舍五入到 0.01 元；停牌 = 当日无记录或成交量 0。
+- 已知边界：新股首日无涨跌幅、科创板/创业板 ST 仍 20%、退市整理期等特殊规则未覆盖；ST 历史仅覆盖研报期与可选 `name_history`。
+- 交易成本：佣金（默认万 2.5、最低 5 元，双边）+ 过户费 0.001%（双边）+ 印花税（卖出单边，2023-08-28 起 0.05%，之前 0.1%，按成交日切换档位）+ 滑点 5bp；`max_affordable` 按 100 股整手含费计算可买股数。
+
+**4. 复权行情回填（`daily_adj` 表，D07）**
+
+```powershell
+python scripts\tdx_backfill.py --codes sz000002,sh600519 --start 2021-01-01
+python scripts\tdx_backfill.py --board sh_main --start 2021-01-01 --limit 50
+python scripts\tdx_backfill.py --board sz_main --start 2021-01-01 --dry-run
+```
+
+- 多源降级：腾讯前复权（主）→ 新浪因子 + 本地通达信原始价（长历史兜底）→ 东财（末位）；每行带 `source`、`adjust`、`fetched_at`。
+- 断点续跑：7 天内已写入的证券自动跳过；`--start` 会跳过 `last_date < start` 的已停止交易证券；每次输出 `data/tdx/backfill_report.json`（缺口清单/失败明细/耗时）。
+- 全量约 5,000+ 只 A 股，单只约 1 秒（腾讯 2 窗口），建议按板块分批后台运行，中断后重跑同命令自动续跑：
+  `for b in sh_main sz_main chinext star bse; do python scripts\tdx_backfill.py --board $b --start 2021-01-01; done`
+
+### 单元测试
+
+```powershell
+python -m unittest discover -s tests -v
+```
+
+覆盖：
+- P0（`tests/test_p0_credibility.py`）：分级规则与准入门槛、免责声明、evaluation 必填字段、Notice 渲染（无过时硬编码）、周报健康度口径、一致性检查（权重/数据源/免责声明）。
+- P1（`tests/test_p1_data_foundation.py`）：代码归一化、财务入库与行业映射、东财 `NOTICE_DATE` 映射、as-of 防前视/TTM/PB/ST、涨跌停与停牌判定、交易成本与整手买入、复权回填（旧表补列/指数入库/缺口统计/dry-run）。
 
 ## 5日运行计划
 
@@ -84,7 +166,7 @@ python scripts\weekly_summary.py
 | total_records | >= 5 |
 | sample_note | **消失**（不再标注样本不足） |
 | days_until_valid | **消失**（不再计算） |
-| 小市值 health | YELLOW（已知持续 fallback，等 wmshare 凭证） |
+| 小市值 health | GREEN（已切 realtime_tencent；仅当最近记录回退时才按 YELLOW/RED） |
 | 转债 health | GREEN（realtime_akshare 稳定） |
 | 期指 health | GREEN（realtime_sina 稳定） |
 
@@ -164,7 +246,7 @@ python scripts\agent_audit.py
 
 | 层 | 权重 | 说明 |
 |---|---|---|
-| 小市值 small_cap | **15%** | 2026-12-14 由 20% 下调：① 外部机构判断小盘相对大盘风格逆风（微盘股指数 2026 年 5-7 月回撤约 22%）；② 当前财务数据源为 fallback 模拟，数据可信度最低的一层暴露最小仓位，双重保守处理 |
+| 小市值 small_cap | **15%** | 2026-12-14 由 20% 下调：① 外部机构判断小盘相对大盘风格逆风（微盘股指数 2026 年 5-7 月回撤约 22%）；② 当时财务数据源为 fallback 模拟，暴露最小仓位。**2026-12-24 财务数据已切换真实源（`data_source=realtime_tencent`），理由②已消除**，权重是否恢复待标的池替换为真实小市值标的后重新评估 |
 | 转债 convertible | 20% | 不变 |
 | 期指 futures_basis | 30% | 不变 |
 | 现金 cash | **35%** | 1 - 三层权重之和（自动计算），小市值下调的 5% 转入现金 |
@@ -175,7 +257,7 @@ python scripts\agent_audit.py
 
 | 层 | 实时行情字段 | 模拟/示例字段 | 实盘替换路径 |
 |---|---|---|---|
-| 小市值 small_cap | 现价 last（来自腾讯源，asset_type=stock） | 净利润TTM、PB、上市年限、总市值（来自 `config/fundamentals.json` 模拟财务数据） | 财务数据需接 wmshare 选股接口或财报数据源替换 fundamentals.json |
+| 小市值 small_cap | 现价 last（来自腾讯源，asset_type=stock） | 无（已切换真实源） | 财务字段已由 `src/algorithm/fundamentals_fetch.py` 提供：总市值/市净率/市盈率TTM 取自腾讯 `qt.gtimg.cn`（字段 39/45/46），上市年限取自本地通达信 `data/tdx/tdx.db`；仅当腾讯取数失败时回退 `config/fundamentals.json`（输出标注 `data_source=fallback`） |
 | 转债 convertible | 转债现价 last（来自腾讯源，asset_type=convertible） | 转股溢价率（来自 `data/input/sample_convertibles.json`，输出标 `premium_source="sample"`） | 溢价率需接转债行情接口实时计算 |
 | 期指基差 futures_basis | IC/IM 年化基差率实时计算（`src/algorithm/futures_fetch.py`：腾讯→新浪→akshare 三级降级） | 实时源全部失败时回退 `data/input/sample_basis.json` | 基差率实时接入已完成；期货主源腾讯端点不被识别时自动切新浪 |
 
@@ -270,11 +352,19 @@ python scripts\agent_audit.py
 
 ## FAQ
 
-**Q：为什么小市值层 picks 都是大盘蓝筹（万科A/浦发/平安）？**
-A：当前 `config/watchlist.json` 的 `small_cap_universe` 为**示例标的**（大盘蓝筹），用于演示流程跑通，非真实小市值策略标的。fundamentals.json 中财务数据为模拟值。更换标的池前，小市值层结果**仅供流程演示**，不具策略参考价值。
+**Q：小市值层候选池是怎么来的？还是示例标的吗？**
+A：2026-12-24 已切换为**全市场真实候选池**：证券列表取自本地通达信 `symbols`（沪深主板/创业板/科创板，已按 `small_cap.exclude_boards=["bse"]` 排除北交所，参考交易日有数据的 5,219 只），市值/市净率/市盈率TTM 取腾讯批量快照 `qt.gtimg.cn`，上市年限取本地 `first_date`；ST/停牌由名称与最近交易日自动识别。筛选规则（净利润TTM≥1亿、PB≤3、剔除ST/停牌、上市≥1年、市值升序前5）**未做任何改动**。
+快照缓存 1 小时（`data/output/market_snapshot.json`，可用环境变量 `MARKET_SNAPSHOT_TTL_H` 调整），避免每次运行重复请求 110+ 批。
+
+**Q：小市值 picks 会选到北交所吗？**
+A：不会。按授权已在 `config/rules.json` 增加 `small_cap.exclude_boards = ["bse"]`，候选池只保留沪深主板/创业板/科创板（5,219 只），`small_cap_result.json` 的 `input_source` 会带上「已排除bse」。排除后 picks 落在沪深真实小市值（当前 5 只市值 18~20 亿：南都物业 / 我乐家居 / 蠡湖股份 / 百合股份 / 倍加洁），仍按市值升序取前 5，已在 RISK_NOTICE 标注「市值偏小，流动性风险较高」。若要再加流动性门槛（如日均成交额下限），属于**筛选规则变更**，需另行授权。
+
+**Q：小市值层数据源现在的取数口径是什么？**
+A：优先级 `wmshare（需凭证）` → `realtime_tencent`（腾讯总市值/市净率/市盈率TTM + 本地通达信上市年限）→ `fallback`（`config/fundamentals.json` 模拟）。产物 `small_cap_result.json` 的 `data_source` 字段与每只 picks 的 `fund_source` 字段可用于审计；`data_source=realtime_tencent` 时 RISK_NOTICE 不再输出「财务数据为模拟」标记。
+注意：沪深两市数据窗口自 2021-08 起，`listed_years` 为「数据窗口内可验证年限」，窗口前上市的一律记为 ≥4.4 年（满足「上市≥1年」门槛，但对更精细的年限排序不适用）。
 
 **Q：RISK_NOTICE.md 提示"全部标的市值超100亿"怎么办？**
 A：这是预期行为。当前示例标的均为千亿市值大盘股，与小市值策略定位不符。需将 `small_cap_universe` 更换为真实小市值标的（市值<100亿）后重新评估。
 
 **Q：小市值层 weight 为什么是 15% 而非 20%？**
-A：2026-12-14 下调，原因为：① 外部机构判断小盘相对大盘风格逆风（微盘股指数 2026 年 5-7 月回撤约 22%）；② 当前财务数据源为 fallback 模拟，数据可信度最低的一层暴露最小仓位。
+A：2026-12-14 下调，原因为：① 外部机构判断小盘相对大盘风格逆风（微盘股指数 2026 年 5-7 月回撤约 22%）；② 当时财务数据源为 fallback 模拟。其中理由②已于 2026-12-24 消除（切换为腾讯真实市值/估值 + 通达信上市年限），权重待标的池真实化后重新评估。

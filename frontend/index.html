@@ -463,31 +463,32 @@ async function render() {
     <div class="guide-body">
       <div class="guide-item">
         <div class="guide-title">1. 这个系统是什么</div>
-        <div class="guide-text">这是一个三层增强决策辅助工具：小市值层（fallback，待凭证）、转债层（增强双低，实时数据）、期指层（基差多头替代，实时数据）。系统每个交易日生成结构化调仓建议，不执行交易，不输出买卖指令。</div>
+        <div class="guide-text">这是一个三层增强决策辅助工具：小市值层（全市场真实候选池，已排除北交所）、转债层（增强双低，实时数据）、期指层（基差多头替代，实时数据）。系统每个交易日生成结构化研究提示，不执行交易，不输出买卖指令。</div>
       </div>
       <div class="guide-item">
         <div class="guide-title">2. 页面怎么看</div>
         <div class="guide-text">顶部状态栏：veto 状态 + 三层数据源健康度（3秒判断系统是否正常）。
-三层卡片：每层 picks + 每只的风险标记（risk_flags）+ 操作建议（action_note）。
-风险提示区：所有 risk_flags 汇总 + 同层横向对比。
+结论分级：actionable（可执行）/ eligible（合格候选）/ research_watch（仅观察）/ no_conclusion（无结论），附分级理由与免责声明。
+三层卡片：每层 picks + 每只的分级、数据截至/来源/缺口、失效条件与风险标记。
+风险提示区：所有 risk_flags 汇总。
 运行历史：过去10次运行的 veto 状态和 picks 变化。
-周报摘要：5个交易日样本后的统计结果。</div>
+周报摘要：数据源健康度按最近5个交易日判定。</div>
       </div>
       <div class="guide-item">
         <div class="guide-title">3. 颜色含义</div>
-        <div class="guide-text">GREEN=数据源实时且稳定；YELLOW=已知持续 fallback（等外部凭证）；RED=意外回退，需排查。</div>
+        <div class="guide-text">GREEN=最近记录实时且稳定；YELLOW=已知持续回退（最近窗口全部 fallback）；RED=最近记录出现意外回退，需排查。</div>
       </div>
       <div class="guide-item">
         <div class="guide-title">4. 当前已知限制</div>
-        <div class="guide-text">小市值层 data_source=fallback，财务数据为模拟，标的池为大盘股示例，仅供流程演示。
-回测 conclusion_validity=partial，仅转债层为 real_rotation，小市值/期指仍 simulated。
+        <div class="guide-text">小市值层数据源随运行动态变化（见顶部徽章）：realtime_tencent=真实，fallback=模拟仅流程演示。
+回测有效性见「结论分级」区块：只有回测验证通过且前瞻记录≥60个交易日才可能升到 actionable，当前最高为 eligible。
 reviewer 当前走 local_rules，非真实大模型复核。</div>
       </div>
       <div class="guide-item">
         <div class="guide-title">5. 下一步该做什么</div>
-        <div class="guide-text">① 每交易日运行 python src\main.py 积累运行记录；
-② 跑满5个交易日后运行 python scripts\weekly_summary.py 看周报；
-③ 拿 wmshare 凭证后设置 WMSHARE_API_KEY，小市值层从 fallback 变 wmshare。</div>
+        <div class="guide-text">① 每个交易日 15:10 计划任务自动运行并积累运行记录；
+② 回填全市场复权与历史财务（P1）后，再构建因子库与组合回测（P2/P3）；
+③ 观察结论分级是否从 eligible 升级到 actionable。</div>
       </div>
     </div>
   </div>`;
@@ -502,6 +503,20 @@ reviewer 当前走 local_rules，非真实大模型复核。</div>
         <div class="content">${lines.map(l => esc(l).replace(/\*\*/g,'').replace(/`/g,'')).join('<br>')}</div>
       </div>`;
     }
+  }
+
+  // ===== 2b. 结论分级 + 免责声明 =====
+  if (plan.conclusion) {
+    const c = plan.conclusion;
+    const badgeCls = c.level === 'actionable' ? 'badge-green' : c.level === 'eligible' ? 'badge-blue' : c.level === 'research_watch' ? 'badge-yellow' : 'badge-red';
+    html += `<div class="risk-banner">
+      <h3 onclick="this.nextElementSibling.classList.toggle('collapsed')">🎯 结论分级：<span class="badge ${badgeCls}">${esc(c.level)}</span> ${esc(c.label || '')} (点击折叠)</h3>
+      <div class="content">
+        <div>前瞻记录：${esc(c.forward_days)} / 门槛 ${esc(c.min_forward_days)} 交易日 ｜ 下次复核：${esc(c.next_review_date)}</div>
+        ${(c.reasons || []).map(r => `<div>· ${esc(r)}</div>`).join('')}
+        <div style="margin-top:6px;color:var(--text-dim)">${esc(c.disclaimer || '')}</div>
+      </div>
+    </div>`;
   }
 
   // ===== 3. 三层配置卡片 =====
@@ -551,6 +566,14 @@ reviewer 当前走 local_rules，非真实大模型复核。</div>
         if (evalObj.premium_rate != null) html += `<li>溢价率: ${esc(evalObj.premium_rate)}%</li>`;
         if (evalObj.double_low != null) html += `<li>双低值: ${esc(evalObj.double_low)}</li>`;
         if (evalObj.rating) html += `<li>评级: ${esc(evalObj.rating)}</li>`;
+        if (evalObj.grade) {
+          const gCls = evalObj.grade === 'actionable' ? 'badge-green' : evalObj.grade === 'eligible' ? 'badge-blue' : 'badge-yellow';
+          html += `<li>分级: <span class="badge ${gCls}">${esc(evalObj.grade)}</span>${evalObj.confidence ? ' ｜ 置信度: ' + esc(evalObj.confidence) : ''}</li>`;
+        }
+        if (evalObj.data_as_of) html += `<li>数据截至: ${esc(evalObj.data_as_of)}</li>`;
+        if (evalObj.data_sources && evalObj.data_sources.length) html += `<li>数据来源: ${esc(evalObj.data_sources.join('；'))}</li>`;
+        if (evalObj.data_gaps && evalObj.data_gaps.length) html += `<li style="color:var(--text-dim)">数据缺口: ${esc(evalObj.data_gaps.join('；'))}</li>`;
+        if (evalObj.invalidation && evalObj.invalidation.length) html += `<li style="color:var(--yellow)">失效条件: ${esc(evalObj.invalidation.join('；'))}</li>`;
         if (flags.length > 0) {
           html += `<li style="margin-top:4px;color:var(--yellow)">风险标记:</li>`;
           flags.forEach(f => { html += `<li style="padding-left:12px;color:var(--yellow)">- ${esc(f)}</li>`; });
@@ -644,6 +667,11 @@ reviewer 当前走 local_rules，非真实大模型复核。</div>
       <div class="weekly-stat"><div class="value">${esc(weekly.picks_changes)}</div><div class="label">picks变化</div></div>
     </div></div>`;
   }
+
+  // ===== 8. 免责声明 =====
+  html += `<div class="alloc-note" style="margin-top:16px;line-height:1.7;color:var(--text-dim)">
+    ⚠️ ${esc((plan.conclusion && plan.conclusion.disclaimer) || '本页面内容由程序自动生成，仅用于研究与学习，不构成任何证券投资建议。投资有风险，决策与盈亏由使用者自行承担。')}
+  </div>`;
 
   app.innerHTML = html;
 }
@@ -2058,7 +2086,37 @@ function bindKlineInteractions() {
 // 页面加载后绑定一次
 bindKlineInteractions();
 
-render();
+// ===== 自动重读机制 =====
+// 记录上次渲染的 timestamp, 用于对比判断是否需要刷新
+let _lastRenderTimestamp = '';
+
+// 重读所有数据文件并对比 timestamp, 有变化则重新渲染
+async function autoRefresh() {
+  try {
+    const plan = await fetchJSON(BASE + 'rebalance_plan.json');
+    if (!plan || !plan.timestamp) return;
+    if (plan.timestamp === _lastRenderTimestamp) return;  // 相同则静默跳过
+    _lastRenderTimestamp = plan.timestamp;
+    await render();  // 有变化才重新渲染
+  } catch (e) {
+    // 静默失败, 不弹窗不闪烁
+  }
+}
+
+// 首次渲染时记录 timestamp
+(async () => {
+  await render();
+  const plan = await fetchJSON(BASE + 'rebalance_plan.json');
+  if (plan && plan.timestamp) _lastRenderTimestamp = plan.timestamp;
+})();
+
+// 监听页面切回可见
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden) autoRefresh();
+});
+
+// 每 30 秒自动检查一次
+setInterval(autoRefresh, 30000);
 </script>
 </body>
 </html>

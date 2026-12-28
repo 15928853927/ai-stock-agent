@@ -11,7 +11,7 @@ from pathlib import Path
 BASE_DIR = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(BASE_DIR))
 
-from src.algorithm import snapshot_input
+from src.algorithm import fundamentals_fetch, snapshot_input, universe_fetch
 
 
 def load_rules() -> dict:
@@ -45,9 +45,23 @@ def filter_candidates(stocks: list, rules: dict) -> tuple:
 
 
 def merge_stocks(quotes: list[dict]) -> tuple:
-    """用 wmshare(若有凭证) 或 fundamentals.json 获取财务字段, 与快照合并。
+    """合并财务字段, 优先级: wmshare(需凭证) -> 腾讯实时估值+本地上市年限 -> fundamentals.json 兜底。
     返回 (stocks, missing_codes, data_source)。"""
     fund_map, data_source = snapshot_input.fetch_fundamentals_wmshare()
+
+    # wmshare 不可用时, 改用真实来源: 腾讯总市值/市净率/市盈率TTM + 本地通达信上市年限
+    if data_source == "fallback":
+        codes = [q.get("code") for q in quotes if q.get("code")]
+        real_map, stats = fundamentals_fetch.fetch_fundamentals(codes)
+        if real_map:
+            fund_map = real_map
+            data_source = "realtime_tencent"
+            if stats["missing_count"]:
+                print(f"[small_cap] 真实基本面覆盖 {stats['resolved']}/{stats['requested']}, "
+                      f"缺失 {stats['missing_count']} 只")
+        else:
+            print("[small_cap] 腾讯基本面取数失败, 回退 fundamentals.json 模拟数据")
+
     stocks = []
     missing = []
     for q in quotes:
@@ -64,19 +78,38 @@ def merge_stocks(quotes: list[dict]) -> tuple:
             "pb": f.get("pb"),
             "listed_years": f.get("listed_years"),
             "market_cap": f.get("market_cap"),
+            "fund_source": data_source,
         })
     return stocks, missing, data_source
 
 
 def run(input_path: str = None, output_path: str = None) -> dict:
     rules = load_rules()
+    uni_meta = {}
+    ref_trade_date = None
     if input_path is None:
-        # 实时快照(股票部分) + wmshare/fundamentals 合并
-        quotes = snapshot_input.load_quotes_by_asset_type("stock")
-        stocks, missing, data_source = merge_stocks(quotes)
-        actual_source = str(snapshot_input.SNAPSHOT_PATH) + " + " + (
-            "wmshare.screener.query()" if data_source == "wmshare" else str(snapshot_input.FUNDAMENTALS_PATH)
-        )
+        # 候选池 = 全市场 A 股 (本地通达信证券列表 + 腾讯批量快照), 不再使用示例标的池
+        stocks, uni_meta = universe_fetch.build_universe()
+        if stocks:
+            ref_trade_date = uni_meta.get("ref_trade_date")
+            data_source = "realtime_tencent"
+            missing = []
+            actual_source = (
+                f"全市场A股{uni_meta.get('total', len(stocks))}只"
+                f"(腾讯快照 qt.gtimg.cn, 参考交易日={uni_meta.get('ref_trade_date')}"
+                f"{', 缓存' if uni_meta.get('from_cache') else ''}"
+                + (f", 已排除{','.join(uni_meta.get('excluded_boards') or [])}"
+                   if uni_meta.get("excluded_boards") else "")
+                + ") + 通达信上市年限"
+            )
+        else:
+            # 全市场构建失败时退回原示例池, 明确标注
+            quotes = snapshot_input.load_quotes_by_asset_type("stock")
+            stocks, missing, data_source = merge_stocks(quotes)
+            actual_source = str(snapshot_input.SNAPSHOT_PATH) + " + " + (
+                "realtime_tencent(腾讯总市值/市净率/市盈率TTM + 通达信上市年限)"
+                if data_source == "realtime_tencent"
+                else str(snapshot_input.FUNDAMENTALS_PATH) + "(模拟数据)")
         # 缺财务数据的 code 记入 filtered_out
         missing_out = [{"code": c, "name": c, "reason": ["缺财务数据"]} for c in missing]
     else:
@@ -92,6 +125,13 @@ def run(input_path: str = None, output_path: str = None) -> dict:
     top_n = rules["small_cap"]["top_n"]
     passed = candidates[:top_n]
 
+    # 全市场候选池下 filtered_out 可达数千条, 输出按原因汇总 + 截断明细, 避免产物膨胀
+    reason_summary = {}
+    for item in filtered_out:
+        for r in item.get("reason", []):
+            reason_summary[r] = reason_summary.get(r, 0) + 1
+    filtered_out_detail = filtered_out[:100]
+
     target_weight = rules["small_cap"]["layer_weight_cap"]
     current_weight = 0.12
 
@@ -104,12 +144,19 @@ def run(input_path: str = None, output_path: str = None) -> dict:
                 "market_cap": s.get("market_cap"),
                 "net_profit_ttm": s.get("net_profit_ttm"),
                 "pb": s.get("pb"),
+                "listed_years": s.get("listed_years"),
+                "fund_source": s.get("fund_source"),
             }
             for s in passed
         ],
         "candidates": len(candidates),
         "count": len(passed),
-        "filtered_out": filtered_out,
+        "universe_size": len(stocks),
+        "universe_ref_trade_date": ref_trade_date,
+        "excluded_boards": sorted(uni_meta.get("excluded_boards") or []),
+        "filtered_out": filtered_out_detail,
+        "filtered_out_total": len(filtered_out),
+        "filtered_summary": reason_summary,
         "input_source": actual_source,
         "data_source": data_source,
         "target_weight": target_weight,

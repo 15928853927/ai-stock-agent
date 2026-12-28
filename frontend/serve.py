@@ -10,8 +10,8 @@ serve.py — 前端面板本地服务
 """
 import http.server
 import json
+import os
 import re
-import socketserver
 import time
 import urllib.parse
 import urllib.request
@@ -653,6 +653,14 @@ def _get_desktop_dir() -> Path | None:
         onedrive = Path(os.environ.get("USERPROFILE", "")) / "OneDrive" / "Desktop"
         if onedrive.exists():
             return onedrive
+        # 服务以 SYSTEM 计划任务启动时 USERPROFILE 指向 systemprofile, 无 Desktop:
+        # 回退到公共桌面 (所有用户桌面都会显示) 或扫描 C:\Users\*\Desktop
+        public = Path(os.environ.get("PUBLIC", r"C:\Users\Public")) / "Desktop"
+        if public.exists():
+            return public
+        for cand in sorted(Path(r"C:\Users").glob("*/Desktop"), reverse=True):
+            if cand.is_dir() and cand.name.lower() != "public":
+                return cand
         return None
     elif system == "Darwin":  # macOS
         desktop = Path.home() / "Desktop"
@@ -858,7 +866,9 @@ class Handler(http.server.SimpleHTTPRequestHandler):
 
 
 if __name__ == '__main__':
-    with socketserver.TCPServer(("", PORT), Handler) as httpd:
+    # ThreadingHTTPServer: 每条连接独立线程处理, 避免浏览器 keep-alive 连接阻塞后续请求
+    with http.server.ThreadingHTTPServer(("", PORT), Handler) as httpd:
+        httpd.daemon_threads = True
         url = f"http://localhost:{PORT}/frontend/index.html"
         print(f"前端面板已启动: {url}")
         print(f"项目根目录: {PROJECT_ROOT}")
@@ -866,7 +876,9 @@ if __name__ == '__main__':
         print(f"盘口 API: http://localhost:{PORT}/api/quote?code=sz000002&type=stock")
         print("按 Ctrl+C 停止服务")
         try:
-            webbrowser.open(url)
+            # AI_STOCK_NO_BROWSER=1 时静默启动(供开机自启计划任务使用), 不自动打开浏览器
+            if os.environ.get("AI_STOCK_NO_BROWSER") != "1":
+                webbrowser.open(url)
         except Exception:
             pass
         httpd.serve_forever()

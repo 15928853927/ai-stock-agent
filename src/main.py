@@ -21,6 +21,7 @@ from src.algorithm import small_cap, convertible, futures_basis
 from src.algorithm import realtime_fetch
 from src.agent import reviewer
 from src.risk import risk_gate
+from src import notice_policy, consistency
 
 
 # ================================================================
@@ -38,12 +39,25 @@ RATING_NOTES = {
 }
 
 
-def _build_small_cap_evaluation(pick: dict, data_source: str) -> dict:
-    """小市值 pick 的 evaluation 对象"""
+def _load_rules() -> dict:
+    """读取 config/rules.json; 失败返回空 dict (一致性检查仅用到 top_n, 可缺省)。"""
+    try:
+        with open(BASE_DIR / "config" / "rules.json", "r", encoding="utf-8") as f:
+            return json.load(f)
+    except (OSError, json.JSONDecodeError):
+        return {}
+
+
+def _build_small_cap_evaluation(pick: dict, data_source: str, *, data_as_of: str | None = None,
+                                backtest_quality: str = "unknown", overall_validity: str = "unknown",
+                                forward_days: int = 0) -> dict:
+    """小市值 pick 的 evaluation 对象 (附加数据口径/失效条件/结论分级, 只读增强)"""
     np_yi = round(pick.get("net_profit_ttm", 0) / 1e8, 2)
     pb = pick.get("pb", 0)
     mc_yi = round(pick.get("market_cap", 0) / 1e8, 2)
     listed_years = pick.get("listed_years", 0)
+    data_as_of = data_as_of or datetime.now().strftime("%Y-%m-%d")
+    data_real = data_source in notice_policy.REAL_SMALL_CAP_SOURCES
 
     risk_flags = []
     if data_source == "fallback":
@@ -55,6 +69,32 @@ def _build_small_cap_evaluation(pick: dict, data_source: str) -> dict:
     if mc_yi > 100:
         risk_flags.append(f"标的市值偏大，与小市值策略定位不符（当前市值{mc_yi}亿）")
 
+    if data_real:
+        data_sources = [
+            "腾讯行情快照 qt.gtimg.cn（总市值/PB/PE-TTM）",
+            "通达信 symbols/daily（上市年限/停牌判定）",
+        ]
+        data_gaps = [
+            "上市年限为通达信数据窗口内可验证年限，非真实上市日（D06）",
+            "历史财报已入库（research.db，2020Q1 起，支持 as-of）但实时选股未做财报二次校验；未接入公告新闻",
+            "小市值层历史回测为模拟数据（simulated），因子未经验证",
+        ]
+    else:
+        data_sources = ["config/fundamentals.json（模拟财务）", "实时快照（现价/停牌）"]
+        data_gaps = ["财务数据为模拟，不具备研究参考价值", "未接入历史财务报表与公告新闻"]
+
+    invalidation = [
+        f"总市值升破100亿（当前{mc_yi}亿，小市值定位失效）",
+        "净利润TTM跌破1亿元",
+        "PB > 3",
+        "被实施ST/*ST 或连续停牌",
+    ]
+
+    grade, grade_reasons = notice_policy.grade_small_cap_pick(
+        data_source, risk_flags, backtest_quality=backtest_quality,
+        overall_validity=overall_validity, forward_days=forward_days,
+    )
+
     # action_note 生成
     notes = []
     has_sim = any("财务数据为模拟" in f for f in risk_flags)
@@ -65,27 +105,42 @@ def _build_small_cap_evaluation(pick: dict, data_source: str) -> dict:
         notes.append("数据源为模拟，仅供流程演示，不建议实盘参考")
     elif has_large:
         notes.append("标的与策略定位不符，当前权重已下调，不建议加仓")
-    if not notes:
-        notes.append("按现有配置框架持有，关注数据源变化")
+    elif grade == "research_watch":
+        notes.append("存在严重风险标记，仅作观察，不构成研究参考")
+    elif grade == "eligible":
+        notes.append("满足小市值硬门槛，属合格候选；尚未通过完整回测验证，仅作研究参考")
+    else:
+        notes.append("数据真实、回测验证通过且前瞻记录充足，可按研究结论跟踪")
 
     return {
         "net_profit_ttm_yi": np_yi,
         "pb": pb,
         "market_cap_yi": mc_yi,
         "listed_years": listed_years,
-        "is_st": False,
+        "is_st": "ST" in (pick.get("name") or "").upper(),
         "data_quality": data_source,
         "risk_flags": risk_flags,
         "action_note": "；".join(notes),
+        "data_as_of": data_as_of,
+        "data_sources": data_sources,
+        "data_gaps": data_gaps,
+        "invalidation": invalidation,
+        "confidence": notice_policy.confidence_of(grade, data_real),
+        "grade": grade,
+        "grade_reasons": grade_reasons,
     }
 
 
-def _build_convertible_evaluation(pick: dict) -> dict:
-    """转债 pick 的 evaluation 对象"""
+def _build_convertible_evaluation(pick: dict, *, data_as_of: str | None = None,
+                                  premium_source: str = "", backtest_quality: str = "unknown",
+                                  overall_validity: str = "unknown", forward_days: int = 0) -> dict:
+    """转债 pick 的 evaluation 对象 (附加数据口径/失效条件/结论分级, 只读增强)"""
     rating = pick.get("rating", "未知")
     premium_rate = round(pick.get("premium_rate", 0) * 100, 2)
     double_low = round(pick.get("double_low", 0), 2)
     price = pick.get("price", 0)
+    data_as_of = data_as_of or datetime.now().strftime("%Y-%m-%d")
+    data_real = str(premium_source or "").startswith("realtime")
 
     risk_flags = []
     # 评级 A 或以下
@@ -98,18 +153,45 @@ def _build_convertible_evaluation(pick: dict) -> dict:
     if price < 95:
         risk_flags.append("价格偏低，可能反映市场对信用风险的定价")
 
+    if data_real:
+        data_sources = [
+            f"akshare 实时转债指标（premium_source={premium_source}）",
+            "实时行情（转债现价）",
+        ]
+        data_gaps = [
+            "未接入公告核验：正股 ST/退市风险依赖数据源字段",
+            "强赎风险为价格/溢价率近似判定，非公告原文",
+            "转债层回测存在存活偏差（survival_bias=likely）",
+        ]
+    else:
+        data_sources = ["data/input/sample_convertibles.json（示例溢价率）"]
+        data_gaps = ["溢价率/评级为示例数据，不具备研究参考价值", "未接入公告核验"]
+
+    invalidation = [
+        "信用评级下调至 AA- 以下",
+        "转股溢价率 > 20%",
+        "价格 ≥ 120 元",
+        "公告强赎或正股被实施 ST",
+        "剩余规模 < 2 亿",
+    ]
+
+    grade, grade_reasons = notice_policy.grade_convertible_pick(
+        premium_source, risk_flags, backtest_quality=backtest_quality,
+        overall_validity=overall_validity, forward_days=forward_days,
+    )
+
     # action_note 生成
     notes = []
     has_low_rating = any("评级偏低" in f for f in risk_flags)
     has_low_price = any("价格偏低" in f for f in risk_flags)
     if has_low_rating:
-        notes.append("双低策略核心持仓但信用风险偏高，建议单券权重不超过转债层内部的30%，跟踪正股基本面")
+        notes.append("双低规则入选但信用风险偏高，单券权重不超过转债层内部30%，需跟踪正股基本面")
     if has_low_price:
         notes.append("价格反映信用风险定价，需确认正股未出现恶化信号后再持有")
     if not has_low_rating and not has_low_price:
         # 无特殊风险标记
         if rating in ("AA", "AA+", "AAA"):
-            notes.append("信用风险可控，可作为转债层底仓，关注溢价率变化")
+            notes.append("信用评级较高，按双低规则纳入候选，关注溢价率变化")
         else:
             notes.append("按现有配置框架持有，关注数据源变化")
     # 溢价率 < 1% 触发股性极强提示
@@ -127,13 +209,25 @@ def _build_convertible_evaluation(pick: dict) -> dict:
         "double_low": double_low,
         "risk_flags": risk_flags,
         "action_note": "；".join(notes),
+        "data_as_of": data_as_of,
+        "data_sources": data_sources,
+        "data_gaps": data_gaps,
+        "invalidation": invalidation,
+        "confidence": notice_policy.confidence_of(grade, data_real),
+        "grade": grade,
+        "grade_reasons": grade_reasons,
     }
 
 
-def _build_futures_evaluation(fb: dict) -> dict:
-    """期指层 evaluation 对象"""
+def _build_futures_evaluation(fb: dict, *, data_as_of: str | None = None,
+                              backtest_quality: str = "unknown", overall_validity: str = "unknown",
+                              forward_days: int = 0) -> dict:
+    """期指层 evaluation 对象 (附加数据口径/失效条件/结论分级, 只读增强)"""
     ic_annualized = fb.get("IC_annualized", 0)
     im_annualized = fb.get("IM_annualized", 0)
+    data_as_of = data_as_of or datetime.now().strftime("%Y-%m-%d")
+    basis_source = fb.get("basis_source", "")
+    data_real = str(basis_source or "").startswith("realtime")
 
     # 贴水分位估算: 当前贴水 > 8% 为深贴水, >13% 为极深
     avg_discount = (ic_annualized + im_annualized) / 2
@@ -152,28 +246,80 @@ def _build_futures_evaluation(fb: dict) -> dict:
     else:
         action_note = "贴水处于历史中位，按现有阈值规则执行"
 
+    grade, grade_reasons = notice_policy.grade_futures(
+        basis_source, backtest_quality=backtest_quality,
+        overall_validity=overall_validity, forward_days=forward_days,
+    )
+
     return {
         "basis_percentile": percentile,
         "contract_expiry": "当前主力合约到期日为交割月第三个周五",
         "roll_cost_note": "换月成本估算：约0.5%-1%年化（取决于远近月价差）",
         "risk_flags": ["贴水收敛不及预期则收益收窄"],
         "action_note": action_note,
+        "data_as_of": data_as_of,
+        "data_sources": [f"基差实时源（basis_source={basis_source or 'unknown'}）", "IC/IM 合约行情"],
+        "data_gaps": [
+            "主力合约换月点无法准确还原，期指层历史回测为模拟数据（simulated）",
+            "基差历史分位为近似估算",
+        ],
+        "invalidation": [
+            "IC/IM 年化贴水收敛至 4% 以下（阈值规则切至近月）",
+            "基差转为升水",
+            "换月/展期成本高于预期",
+        ],
+        "confidence": notice_policy.confidence_of(grade, data_real),
+        "grade": grade,
+        "grade_reasons": grade_reasons,
     }
 
 
-def _generate_user_notice(plan: dict, sc: dict, cb: dict, fb: dict, verdict: dict, review: dict):
-    """生成 USER_NOTICE.md — 用户友好的边界提示 + 数据源状态 + 当前 picks"""
+def _write_notice(name: str, text: str) -> Path:
+    """把提示文件写入 data/output/<name>, 返回路径。"""
+    p = BASE_DIR / "data" / "output" / name
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(text, encoding="utf-8")
+    return p
+
+
+def _backtest_notice_line(bt_meta: dict) -> str:
+    """回测有效性提示行, 供 RISK_NOTICE / USER_NOTICE 共用。"""
+    validity = bt_meta.get("conclusion_validity", "unknown")
+    reason = bt_meta.get("validity_reason") or ""
+    if validity == "full":
+        return f"- **回测有效性**：conclusion_validity=`{validity}`，回测验证通过"
+    tail = f"（{reason}）" if reason else "，组合指标仅供框架验证"
+    return f"- **回测有效性**：conclusion_validity=`{validity}`{tail}，不具决策参考价值"
+
+
+def _render_user_notice(plan: dict, sc: dict, cb: dict, fb: dict, verdict: dict, review: dict,
+                        bt_meta: dict, forward_days: int) -> str:
+    """渲染 USER_NOTICE.md 文本 (纯函数, 便于测试)"""
+    conclusion = plan.get("conclusion") or {}
+    sc_real = sc.get("data_source") in notice_policy.REAL_SMALL_CAP_SOURCES
+    backtest_line = _backtest_notice_line(bt_meta)
     lines = [
         "# 用户提示 (USER_NOTICE)",
         f"\n生成时间: {datetime.now().isoformat(timespec='seconds')}",
+        "",
+        notice_policy.DISCLAIMER_MD,
         "\n---\n",
         "## 三条边界提示\n",
-        f"- **小市值层 fallback**：data_source=`{sc.get('data_source')}`，财务数据为模拟，**不可用于实盘决策**",
-        "- **回测 partial**：conclusion_validity=`partial`，组合指标仅供框架验证，不具决策参考价值（小市值/期指为模拟，仅转债层为真实双低轮动）",
+        (f"- **小市值层数据源**：data_source=`{sc.get('data_source')}`，"
+         + ("财务数据为真实来源（腾讯市值/估值 + 通达信上市年限）"
+            if sc_real else "财务数据为模拟，**不可用于实盘决策**")),
+        backtest_line,
         "- **不执行交易**：系统仅输出 picks 与操作语义提示，**不接入券商、不自动下单**，所有 picks 需人工复核后决策",
         "\n---\n",
-        "## 当前 veto 状态\n",
+        "## 结论分级\n",
+        f"- **当前分级**：`{conclusion.get('level', 'unknown')}` — {conclusion.get('label', '')}",
     ]
+    for r in conclusion.get("reasons", [])[:8]:
+        lines.append(f"  - {r}")
+    lines.append(f"- **前瞻记录**：{forward_days} 个交易日 / 门槛 {notice_policy.MIN_FORWARD_DAYS} 个交易日")
+    lines.append(f"- **下次复核**：{conclusion.get('next_review_date', '下一交易日')}（下一交易日 15:10 自动运行）")
+    lines.append("\n---\n")
+    lines.append("## 当前 veto 状态\n")
 
     veto = verdict.get("veto", False)
     lines.append(f"- **风控裁决**：veto={veto}")
@@ -198,74 +344,134 @@ def _generate_user_notice(plan: dict, sc: dict, cb: dict, fb: dict, verdict: dic
     lines.append("")
 
     # 数据源状态表（三层 + 基准）
+    premium_source = str(cb.get("premium_source", ""))
+    basis_source = str(fb.get("basis_source", ""))
+    bench = bt_meta.get("benchmark_data_quality") or {}
+    if not bench:
+        bench_txt = "未知"
+    elif all(v == "real" for v in bench.values()):
+        bench_txt = "真实"
+    else:
+        bench_txt = "部分真实"
     lines.append("## 数据源状态表\n")
     lines.append("| 层 | 数据源标记 | 真实/模拟 |")
     lines.append("|---|---|---|")
-    lines.append(f"| 小市值 | {sc.get('data_source','?')} | {'真实' if 'realtime' in sc.get('data_source','') else '模拟'} |")
-    lines.append(f"| 转债 | {cb.get('premium_source','?')} | {'真实' if 'realtime' in cb.get('premium_source','') else '模拟'} |")
-    lines.append(f"| 期指 | {fb.get('basis_source','?')} | {'真实' if 'realtime' in fb.get('basis_source','') else '模拟'} |")
-    lines.append("| 基准 (沪深300/中证500) | backtest_report.config.benchmark_data_quality | 真实 |")
+    lines.append(f"| 小市值 | {sc.get('data_source','?')} | {'真实' if sc_real else '模拟'} |")
+    lines.append(f"| 转债 | {cb.get('premium_source','?')} | {'真实' if premium_source.startswith('realtime') else '模拟'} |")
+    lines.append(f"| 期指 | {fb.get('basis_source','?')} | {'真实' if basis_source.startswith('realtime') else '模拟'} |")
+    lines.append(f"| 基准 (沪深300/中证500) | backtest_report.config.benchmark_data_quality | {bench_txt} |")
     lines.append("")
 
     # 转债层 picks 表
     lines.append("## 转债层当前 Picks（增强过滤已启用）\n")
-    lines.append("| 代码 | 名称 | 评级 | 双低值 | 溢价率 | 操作建议 |")
-    lines.append("|---|---|---|---|---|---|")
+    lines.append("| 代码 | 名称 | 评级 | 双低值 | 溢价率 | 分级 | 操作建议 |")
+    lines.append("|---|---|---|---|---|---|---|")
     for p in cb.get("passed", []):
         ev = p.get("evaluation", {})
         premium_pct = f"{p.get('premium_rate',0)*100:.2f}%"
         note = ev.get("action_note", "按现有配置框架持有")
-        lines.append(f"| {p['code']} | {p['name']} | {p.get('rating','?')} | {p.get('double_low','?')} | {premium_pct} | {note} |")
+        lines.append(
+            f"| {p['code']} | {p['name']} | {p.get('rating','?')} | {p.get('double_low','?')} | "
+            f"{premium_pct} | {ev.get('grade','unknown')} | {note} |"
+        )
     lines.append(f"\n**平均双低值：{cb.get('avg_double_low','?')}**")
     lines.append("")
 
-    # 增强过滤说明
+    # 增强过滤说明 (阈值固定, 触发数取自算法层实际统计, 不再硬编码)
+    removal = cb.get("filter_removal_count") or {}
     lines.append("## 增强过滤说明\n")
     lines.append("当前转债层已启用增强过滤条件（在原有 price<120 / premium<20% 基础上叠加）：")
     lines.append("")
     lines.append("| 过滤条件 | 阈值 | 当前触发数 |")
     lines.append("|---|---|---|")
-    lines.append("| 信用评级 | ≥ AA- | 0（5只全部通过） |")
-    lines.append("| 强赎风险 | price_to_call>0.85 且溢价>15% | 0 |")
-    lines.append("| 正股ST | 含ST剔除 | 0 |")
-    lines.append("| 剩余规模 | > 2亿 | 0 |")
+    lines.append(f"| 信用评级 | ≥ AA- | {removal.get('rating', 0)} |")
+    lines.append(f"| 强赎风险 | price_to_call>0.85 且溢价>15% | {removal.get('call_risk', 0)} |")
+    lines.append(f"| 正股ST | 含ST剔除 | {removal.get('st', 0)} |")
+    lines.append(f"| 剩余规模 | > 2亿 | {removal.get('size', 0)} |")
     lines.append("")
-    lines.append("> **美锦转债（127061）**因评级 A 不满足增强过滤（≥AA-），已从 watchlist 移除，替换为牧原转债（127045，AAA）。")
+    removed_total = sum(int(v or 0) for v in removal.values()) if removal else 0
+    if removed_total:
+        lines.append(f"本轮增强过滤共剔除 {removed_total} 只标的（明细见 `convertible_result.json.filtered_out`）。")
+    else:
+        lines.append("本轮增强过滤未剔除标的（候选池全部满足增强条件）。")
     lines.append("")
 
-    # TODO_FOR_USER
+    # TODO_FOR_USER (全部按当前产物动态生成, 不再写死历史示例或旧标的)
     lines.append("## TODO_FOR_USER\n")
     lines.append("以下事项需人工跟进，系统不会自动执行：")
     lines.append("")
-    lines.append("1. **小市值源**：等待 wmshare 凭证接入后替换 fallback 财务数据；当前标的池（万科A/浦发/平安银行）市值均>100亿，与「小市值」定位不符，需更换为真实小市值标的")
-    lines.append("2. **转债实际交易成本确认**：回测 primary_cost_assumption=0.10%，若实际成本>0.10%（尤其买入评级低于AA的小盘转债），考虑将转债权重从0.20下调至0.15")
-    lines.append("3. **期指换月跟踪**：当前 IC/IM 年化贴水处于近3年较深分位（60%-80%），维持现有仓位不追高")
-    lines.append("4. **样本积累**：run_history 当前样本不足5个交易日，周报 days_until_valid 仍>0，需连续运行满5个交易日才具备初步统计意义")
-    lines.append("5. **实盘对接**：本系统不接入券商、不自动下单，所有 picks 仅供决策参考，最终执行由人工完成")
+    todo = []
+    if sc_real:
+        todo.append(
+            f"**小市值源**：已切换真实源（data_source=`{sc.get('data_source')}`，候选池 "
+            f"{sc.get('universe_size', '?')} 只，参考交易日={sc.get('universe_ref_trade_date') or '未知'}）；"
+            "如需补全历史财务/真实上市日或调整筛选条件（如流动性门槛），需另行确认后才会修改"
+        )
+    else:
+        todo.append("**小市值源**：当前为 fallback 模拟数据，等待真实源修复/凭证接入后替换")
+    todo.append(
+        "**转债实际交易成本确认**：回测 primary_cost_assumption=0.10%，若实际成本>0.10%"
+        "（尤其买入评级低于AA的小盘转债），考虑将转债权重从0.20下调至0.15"
+    )
+    fb_ev = fb.get("evaluation", {})
+    todo.append(
+        f"**期指换月跟踪**：{fb_ev.get('basis_percentile', '基差处于常规区间')}，维持现有仓位不追高"
+    )
+    if forward_days < 5:
+        todo.append(f"**样本积累**：run_history 当前 {forward_days} 条有效交易日记录，需至少 5 个交易日才具初步统计意义")
+    else:
+        todo.append(
+            f"**前瞻验证**：已积累 {forward_days} 个交易日记录，距前瞻验证门槛"
+            f"（{notice_policy.MIN_FORWARD_DAYS} 个交易日）还差 "
+            f"{max(0, notice_policy.MIN_FORWARD_DAYS - forward_days)} 个交易日；"
+            "在此之前结论最高只能列为 eligible"
+        )
+    todo.append("**实盘对接**：本系统不接入券商、不自动下单，所有 picks 仅供研究参考，最终执行由人工完成")
+    for i, item in enumerate(todo, 1):
+        lines.append(f"{i}. {item}")
     lines.append("")
-
-    notice_path = BASE_DIR / "data" / "output" / "USER_NOTICE.md"
-    notice_path.parent.mkdir(parents=True, exist_ok=True)
-    with open(notice_path, "w", encoding="utf-8") as f:
-        f.write("\n".join(lines))
+    lines.append("---\n")
+    lines.append(notice_policy.DISCLAIMER_MD)
+    return "\n".join(lines)
 
 
-def _generate_risk_notice(plan: dict, sc: dict, cb: dict, fb: dict):
-    """生成 RISK_NOTICE.md"""
+def _append_pick_meta(lines: list, ev: dict) -> None:
+    """操作建议下方附加: 数据截止/来源/置信度/数据缺口/失效条件。"""
+    src = "；".join(ev.get("data_sources", []) or []) or "未知"
+    lines.append(
+        f"  - 数据截至：{ev.get('data_as_of', '未知')} ｜ 来源：{src} ｜ 置信度：{ev.get('confidence', '未知')}"
+    )
+    if ev.get("data_gaps"):
+        lines.append(f"  - 数据缺口：{'；'.join(ev['data_gaps'])}")
+    if ev.get("invalidation"):
+        lines.append(f"  - 失效条件：{'；'.join(ev['invalidation'])}")
+
+
+def _render_risk_notice(plan: dict, sc: dict, cb: dict, fb: dict, bt_meta: dict,
+                        forward_days: int) -> tuple[str, dict]:
+    """渲染 RISK_NOTICE.md 文本 (纯函数, 便于测试)。返回 (text, counts)"""
+    conclusion = plan.get("conclusion") or {}
+    sc_real = sc.get("data_source") in notice_policy.REAL_SMALL_CAP_SOURCES
+
     lines = [
         "# 风险提示报告 (RISK_NOTICE)",
         f"\n生成时间: {datetime.now().isoformat(timespec='seconds')}",
+        "",
+        notice_policy.DISCLAIMER_MD,
         "\n---\n",
         "## 一、全局风险提示\n",
-        f"- 小市值层 data_source=`{sc.get('data_source')}`，财务数据为模拟，**不可用于实盘决策**",
-        "- 回测 conclusion_validity=`partial`，组合指标不具决策参考价值",
-        "- 系统不执行交易，所有 picks 需人工复核",
+        (f"- 小市值层 data_source=`{sc.get('data_source')}`，"
+         + ("财务数据为真实来源（腾讯市值/估值 + 通达信上市年限）" if sc_real else "财务数据为模拟，**不可用于实盘决策**")),
+        _backtest_notice_line(bt_meta),
+        (f"- **结论分级**：`{conclusion.get('level', 'unknown')}` — {conclusion.get('label', '')}"
+         f"（前瞻记录 {forward_days} 个交易日 / 门槛 {notice_policy.MIN_FORWARD_DAYS}）"),
+        "- 系统不执行交易，所有 picks 需人工复核；本报告不构成投资建议",
         "\n---\n",
         "## 二、小市值层 risk_flags 汇总\n",
     ]
 
     sc_count = 0
-    sc_large_cap_all = True  # 判断是否全部市值>200亿
+    sc_large_cap_all = True  # 判断是否全部市值>100亿
     for p in sc.get("passed", []):
         ev = p.get("evaluation", {})
         flags = ev.get("risk_flags", [])
@@ -276,11 +482,15 @@ def _generate_risk_notice(plan: dict, sc: dict, cb: dict, fb: dict):
         lines.append(f"### {p['code']} {p['name']}")
         for f in flags:
             lines.append(f"- {f}")
+        if not flags:
+            lines.append("- 无额外风险标记")
         lines.append("")
+    if not sc.get("passed"):
+        lines.append("- 本轮无标的通过小市值层硬门槛\n")
 
-    # 若小市值层全部标的市值>200亿, 输出额外提示
+    # 若小市值层全部标的市值>100亿, 输出额外提示
     if sc_large_cap_all and sc.get("passed"):
-        lines.append("⚠️ **小市值层全部标的市值超100亿，策略定位与标的池不匹配，建议更换 small_cap_universe 为真实小市值标的**\n")
+        lines.append("⚠️ **小市值层全部标的市值超100亿，策略定位与标的池不匹配，请核对候选池配置（small_cap.exclude_boards / universe_fetch）**\n")
 
     lines.append("## 三、转债层 risk_flags 汇总\n")
     cb_count = 0
@@ -291,58 +501,83 @@ def _generate_risk_notice(plan: dict, sc: dict, cb: dict, fb: dict):
         lines.append(f"### {p['code']} {p['name']}")
         for f in flags:
             lines.append(f"- {f}")
+        if not flags:
+            lines.append("- 无额外风险标记")
         lines.append("")
+    if not cb.get("passed"):
+        lines.append("- 本轮无标的通过转债层硬门槛\n")
 
     lines.append("## 四、期指层 risk_flags\n")
     fb_count = 0
     fb_eval = fb.get("evaluation", {})
-    for f in fb_eval.get("risk_flags", []):
+    for f in fb_eval.get("risk_flags", []) or ["无额外风险标记"]:
         fb_count += 1
         lines.append(f"- {f}")
     lines.append("")
 
     # ===== 操作建议节 =====
     lines.append("## 五、操作建议\n")
-    lines.append("以下为基于当前数据状态的操作语义提示，**非买卖指令**。实盘决策需结合个人仓位、风险承受能力和市场环境。\n")
+    lines.append("以下为基于当前数据状态的研究提示，**非买卖指令**。实盘决策需结合个人仓位、风险承受能力和市场环境。\n")
 
     sc_notes = 0
     lines.append("### 小市值层")
+    if not sc.get("passed"):
+        lines.append("- 本轮无标的满足小市值层硬门槛，不输出建议")
     for p in sc.get("passed", []):
         ev = p.get("evaluation", {})
         note = ev.get("action_note", "按现有配置框架持有，关注数据源变化")
         sc_notes += 1
-        lines.append(f"- **{p['code']} {p['name']}**：{note}")
+        lines.append(f"- **{p['code']} {p['name']}** [分级 `{ev.get('grade', 'unknown')}`]：{note}")
+        _append_pick_meta(lines, ev)
     lines.append("")
 
     cb_notes = 0
     lines.append("### 转债层")
+    if not cb.get("passed"):
+        lines.append("- 本轮无标的满足转债层硬门槛，不输出建议")
     for p in cb.get("passed", []):
         ev = p.get("evaluation", {})
         note = ev.get("action_note", "按现有配置框架持有，关注数据源变化")
         cb_notes += 1
-        lines.append(f"- **{p['code']} {p['name']}**：{note}")
+        lines.append(f"- **{p['code']} {p['name']}** [分级 `{ev.get('grade', 'unknown')}`]：{note}")
+        _append_pick_meta(lines, ev)
     lines.append("")
 
     fb_note = fb_eval.get("action_note", "按现有阈值规则执行")
     lines.append("### 期指层")
-    lines.append(f"- **IC/IM 期指基差策略**：{fb_note}")
+    lines.append(f"- **IC/IM 期指基差策略** [分级 `{fb_eval.get('grade', 'unknown')}`]：{fb_note}")
+    _append_pick_meta(lines, fb_eval)
     lines.append("")
 
     lines.append("## 六、数据源状态表\n")
     lines.append("| 层 | 数据源 | 数据质量 |")
     lines.append("|---|---|---|")
-    lines.append(f"| 小市值 | {sc.get('data_source')} | {'模拟' if sc.get('data_source')=='fallback' else '真实'} |")
-    lines.append(f"| 转债 | {cb.get('premium_source')} | {'真实' if 'realtime' in cb.get('premium_source','') else '模拟'} |")
-    lines.append(f"| 期指 | {fb.get('basis_source')} | {'真实' if 'realtime' in fb.get('basis_source','') else '模拟'} |")
+    lines.append(f"| 小市值 | {sc.get('data_source')} | {'模拟' if sc.get('data_source') == 'fallback' else '真实'} |")
+    lines.append(f"| 转债 | {cb.get('premium_source')} | {'真实' if str(cb.get('premium_source', '')).startswith('realtime') else '模拟'} |")
+    lines.append(f"| 期指 | {fb.get('basis_source')} | {'真实' if str(fb.get('basis_source', '')).startswith('realtime') else '模拟'} |")
 
     lines.append(f"\n---\n\n**风险标记总计：小市值 {sc_count} 条 / 转债 {cb_count} 条 / 期指 {fb_count} 条**")
     lines.append(f"\n**操作建议：小市值 {sc_notes} 条 / 转债 {cb_notes} 条 / 期指 1 条**")
+    lines.append("\n---\n")
+    lines.append(notice_policy.DISCLAIMER_MD)
 
-    notice_path = BASE_DIR / "data" / "output" / "RISK_NOTICE.md"
-    notice_path.parent.mkdir(parents=True, exist_ok=True)
-    with open(notice_path, "w", encoding="utf-8") as f:
-        f.write("\n".join(lines))
-    return sc_count, cb_count, fb_count, sc_notes, cb_notes
+    counts = {
+        "sc_flags": sc_count,
+        "cb_flags": cb_count,
+        "fb_flags": fb_count,
+        "sc_notes": sc_notes,
+        "cb_notes": cb_notes,
+    }
+    return "\n".join(lines), counts
+
+
+def _generate_risk_notice(plan: dict, sc: dict, cb: dict, fb: dict, bt_meta: dict,
+                          forward_days: int) -> dict:
+    """生成 RISK_NOTICE.md 并返回计数。"""
+    text, counts = _render_risk_notice(plan, sc, cb, fb, bt_meta, forward_days)
+    _write_notice("RISK_NOTICE.md", text)
+    counts["text"] = text
+    return counts
 
 
 def run_realtime_phase() -> dict | None:
@@ -390,17 +625,60 @@ def main():
     fb = futures_basis.run()
 
     # 1b. 为每只 pick 附加 evaluation (只读增强, 不参与裁决)
+    #     分级依据: 回测元信息(backtest_report.json) + 前瞻运行天数(run_history.jsonl)
+    bt_meta = notice_policy.load_backtest_meta()
+    forward_days = notice_policy.count_forward_days()
+    overall_validity = bt_meta.get("conclusion_validity", "unknown")
+    layer_quality = bt_meta.get("layer_data_quality") or {}
+    today_str = datetime.now().strftime("%Y-%m-%d")
+
     sc_ds = sc.get("data_source", "fallback")
+    sc_as_of = sc.get("universe_ref_trade_date") or today_str
     for p in sc.get("passed", []):
-        p["evaluation"] = _build_small_cap_evaluation(p, sc_ds)
+        p["evaluation"] = _build_small_cap_evaluation(
+            p, sc_ds, data_as_of=sc_as_of,
+            backtest_quality=layer_quality.get("small_cap", "unknown"),
+            overall_validity=overall_validity, forward_days=forward_days,
+        )
     for p in cb.get("passed", []):
-        p["evaluation"] = _build_convertible_evaluation(p)
-    fb["evaluation"] = _build_futures_evaluation(fb)
+        p["evaluation"] = _build_convertible_evaluation(
+            p, data_as_of=today_str, premium_source=cb.get("premium_source", ""),
+            backtest_quality=layer_quality.get("convertible", "unknown"),
+            overall_validity=overall_validity, forward_days=forward_days,
+        )
+    fb["evaluation"] = _build_futures_evaluation(
+        fb, data_as_of=today_str,
+        backtest_quality=layer_quality.get("futures", "unknown"),
+        overall_validity=overall_validity, forward_days=forward_days,
+    )
+
+    # 报告级结论分级: 汇总三层 picks 的 grade, 受整体回测/前瞻门槛约束
+    conclusion = notice_policy.build_conclusion(
+        {
+            "small_cap": [
+                {"code": p["code"], "name": p.get("name"), "grade": p["evaluation"]["grade"],
+                 "grade_reasons": p["evaluation"].get("grade_reasons", [])}
+                for p in sc.get("passed", [])
+            ],
+            "convertible": [
+                {"code": p["code"], "name": p.get("name"), "grade": p["evaluation"]["grade"],
+                 "grade_reasons": p["evaluation"].get("grade_reasons", [])}
+                for p in cb.get("passed", [])
+            ],
+            "futures_basis": [
+                {"code": "IC/IM", "name": "期指基差策略", "grade": fb["evaluation"]["grade"],
+                 "grade_reasons": fb["evaluation"].get("grade_reasons", [])}
+            ],
+        },
+        overall_validity=overall_validity,
+        forward_days=forward_days,
+    )
 
     print(f"  小市值通过 {sc['count']} 只, 候选 {sc['candidates']}")
     print(f"  转债通过 {cb['top_n']} 只, 平均双低 {cb['avg_double_low']}")
     print(f"  IC 年化贴水 {fb['IC_annualized']:.2%}, IM 年化贴水 {fb['IM_annualized']:.2%}")
     print(f"  建议合约: IC={fb['suggested_contract']['IC']}, IM={fb['suggested_contract']['IM']}")
+    print(f"  结论分级: {conclusion['level']}（前瞻记录 {forward_days}/{notice_policy.MIN_FORWARD_DAYS} 交易日）")
 
     # 2. 汇总
     print("\n[2/5] 汇总算法输出 ...")
@@ -434,8 +712,8 @@ def main():
     print("\n[5/5] 生成最终产物 ...")
     logs_dir = BASE_DIR / "logs"
     logs_dir.mkdir(parents=True, exist_ok=True)
+    counts = {"sc_flags": 0, "cb_flags": 0, "fb_flags": 0, "sc_notes": 0, "cb_notes": 0}
     if verdict["veto"]:
-        sc_cnt = cb_cnt = fb_cnt = 0
         veto_payload = {
             "timestamp": datetime.now().isoformat(timespec="seconds"),
             "veto": True,
@@ -484,6 +762,8 @@ def main():
                 "action": "再平衡至上限内" if fb["current_weight"] > fb["target_weight"] else "持有",
             },
             "review_reasons": review["rebalance_reasons"],
+            # 结论分级 + 免责声明 (P0): 供前端/审计读取, 不参与 veto 裁决
+            "conclusion": conclusion,
         }
         # 审计自检: 三层 target_weight 之和 + cash 必须等于 1
         layer_sum = round(sc["target_weight"] + cb["target_weight"] + fb["target_weight"], 4)
@@ -496,12 +776,29 @@ def main():
         print(f"  已写入再平衡计划: {plan_path}")
 
         # 生成风险提示文件
-        sc_cnt, cb_cnt, fb_cnt, sc_notes, cb_notes = _generate_risk_notice(plan, sc, cb, fb)
-        print(f"  已写入风险提示: RISK_NOTICE.md (小市值{sc_cnt}条 / 转债{cb_cnt}条 / 期指{fb_cnt}条)")
+        generated = _generate_risk_notice(plan, sc, cb, fb, bt_meta, forward_days)
+        risk_text = generated.pop("text", "")
+        counts = generated
+        print(f"  已写入风险提示: RISK_NOTICE.md (小市值{counts['sc_flags']}条 / 转债{counts['cb_flags']}条 / 期指{counts['fb_flags']}条)")
 
-        # 生成用户提示文件（三条边界 + 数据源状态 + 当前 picks + TODO_FOR_USER）
-        _generate_user_notice(plan, sc, cb, fb, verdict, review)
-        print(f"  已写入用户提示: USER_NOTICE.md")
+        # 生成用户提示文件（三条边界 + 结论分级 + 数据源状态 + 当前 picks + 动态 TODO）
+        user_text = _render_user_notice(plan, sc, cb, fb, verdict, review, bt_meta, forward_days)
+        _write_notice("USER_NOTICE.md", user_text)
+        print("  已写入用户提示: USER_NOTICE.md")
+
+        # 一致性自检: 检查产物间口径矛盾, 告警并写 logs/consistency_check.log (不阻塞主流程)
+        try:
+            chk = consistency.check_outputs(
+                sc, cb, fb, plan=plan, rules=_load_rules(),
+                notices={"RISK_NOTICE": risk_text, "USER_NOTICE": user_text},
+            )
+            if chk["ok"]:
+                print("  一致性自检: 通过")
+            else:
+                for item in chk["failed"]:
+                    print(f"  [告警] 一致性自检失败: {item['name']} — {item['detail']}")
+        except Exception as e:  # 自检异常不影响产物生成
+            print(f"  [告警] 一致性自检异常: {type(e).__name__}: {e}")
 
     # 摘要
     print("\n" + "=" * 60)
@@ -512,8 +809,9 @@ def main():
     if verdict['veto']:
         print("  已否决，不生成 rebalance_plan 和 RISK_NOTICE.md")
     else:
-        print(f"  风险标记：小市值{sc_cnt}条 / 转债{cb_cnt}条 / 期指{fb_cnt}条，详见 RISK_NOTICE.md")
-        print(f"  操作建议：小市值{sc_notes}条 / 转债{cb_notes}条 / 期指1条，详见 RISK_NOTICE.md")
+        print(f"  风险标记：小市值{counts['sc_flags']}条 / 转债{counts['cb_flags']}条 / 期指{counts['fb_flags']}条，详见 RISK_NOTICE.md")
+        print(f"  操作建议：小市值{counts['sc_notes']}条 / 转债{counts['cb_notes']}条 / 期指1条，详见 RISK_NOTICE.md")
+        print(f"  结论分级：{conclusion['level']} — {conclusion['label']}，详见 rebalance_plan.json.conclusion")
     print("=" * 60)
 
     # 自动记账: scheduler 调用时通过环境变量 SKIP_HISTORY=1 跳过, 避免重复记账
@@ -521,8 +819,8 @@ def main():
         try:
             from src.scheduler import _build_history_record, _append_run_history
             rec = _build_history_record()
-            _append_run_history(rec)
-            print(f"  已追加运行历史: logs/run_history.jsonl (veto={rec.get('veto')})")
+            if _append_run_history(rec) is not False:
+                print(f"  已追加运行历史: logs/run_history.jsonl (veto={rec.get('veto')})")
         except Exception as e:
             print(f"  [警告] 运行历史追加失败: {e}")
 

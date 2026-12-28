@@ -80,11 +80,12 @@ def _append_run_history(record: dict):
                 last_date = last_obj.get("run_time", "")[:10]
                 if last_date == new_date:
                     print(f"  同日已有记录，跳过追加: {new_date}")
-                    return
+                    return False
         except Exception:
             pass  # 解析失败时按原逻辑追加
     with open(HISTORY_PATH, "a", encoding="utf-8") as f:
         f.write(json.dumps(record, ensure_ascii=False) + "\n")
+    return True
 
 
 def _build_history_record() -> dict:
@@ -219,7 +220,7 @@ _backfill_done_today: str = ""
 
 def loop():
     global _backfill_done_today
-    _log(f"scheduler 启动, 每 {REFRESH_SECONDS}s 调度一次, 窗口=交易日9:15-15:05 + 收盘补跑15:05-15:30")
+    _log(f"scheduler 启动, 每 {REFRESH_SECONDS}s 调度一次, 窗口=交易日9:15-15:05 + 收盘补跑15:05-23:59")
     while True:
         now = datetime.now()
         date_str = now.strftime("%Y-%m-%d")
@@ -253,5 +254,4 @@ def loop():
 
 
 if __name__ == "__main__":
-    import schedule  # noqa: F401  (仅用于依赖声明, 本实现用 time.sleep 驱动)
     loop()

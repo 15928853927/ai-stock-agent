@@ -166,6 +166,11 @@ def run(input_path: str = None, output_path: str = None) -> dict:
                 "double_low": round(b["double_low"], 2),
                 "rating": b.get("rating", ""),
                 "stock_name": b.get("stock_name", ""),
+                "remain_size": b.get("remain_size"),
+                "call_trigger_ratio": b.get("call_trigger_ratio"),
+                "convert_price": b.get("convert_price"),
+                "convert_value": b.get("convert_value"),
+                "stock_code": b.get("stock_code"),
                 "evaluation": {
                     "rating_filter": b.get("rating_filter", "unknown"),
                     "call_risk_flag": b.get("call_risk_flag", False),

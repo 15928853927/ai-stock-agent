@@ -1,0 +1,22 @@
+{
+  "note": "A股交易成本参数（默认按 2023-08-28 起的印花税减半口径），回测与成本估算统一从此读取，可按券商/账户调整",
+  "as_of": "2026-12-28",
+  "commission_rate": 0.00025,
+  "commission_min": 5.0,
+  "stamp_duty_rate_sell": 0.0005,
+  "transfer_fee_rate": 0.00001,
+  "slippage_bps": 5.0,
+  "lot_size": 100,
+  "regimes": [
+    {
+      "effective_from": "2023-08-28",
+      "stamp_duty_rate_sell": 0.0005,
+      "comment": "印花税由 0.1% 减半至 0.05%（仅卖出单边）"
+    },
+    {
+      "effective_from": "2008-09-19",
+      "stamp_duty_rate_sell": 0.001,
+      "comment": "印花税单边 0.1%（2008-09-19 至 2023-08-27）"
+    }
+  ]
+}
