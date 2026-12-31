@@ -35,6 +35,12 @@ if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
 from src.observability import health_snapshot  # noqa: E402
+from src.strategy.schema import (  # noqa: E402
+    STRATEGY_IDS as API_STRATEGY_IDS,
+    list_plans as strategy_list_plans,
+    load_history_plan as strategy_load_history,
+    load_latest_plan as strategy_load_latest,
+)
 
 
 def _env_int(name: str, default: int) -> int:
@@ -936,6 +942,50 @@ class Handler(http.server.SimpleHTTPRequestHandler):
 
         if path == "/api/desktop_shortcut":
             self._send_json({"success": False, "message": "请使用 POST 请求"}, status=405)
+            return
+
+        if path == "/api/paper":
+            try:
+                from src.strategy import paper_broker as paper_mod
+                self._send_json(paper_mod.paper_api_payload())
+            except Exception as e:
+                self._send_json({"error": f"纸面账户读取失败: {type(e).__name__}: {e}"}, status=500)
+            return
+
+        if path == "/api/accounts":
+            try:
+                from src.strategy import matcher as match_mod
+                self._send_json(match_mod.accounts_api_payload())
+            except Exception as e:
+                self._send_json({"error": f"账户读取失败: {type(e).__name__}: {e}"}, status=500)
+            return
+
+        if path == "/api/strategy/list":
+            self._send_json({"strategies": strategy_list_plans()})
+            return
+
+        if path.startswith("/api/strategy/"):
+            parts = [p for p in path[len("/api/strategy/"):].split("/") if p]
+            if len(parts) == 2 and parts[0] in API_STRATEGY_IDS:
+                sid, action = parts
+                if action == "latest":
+                    plan = strategy_load_latest(sid)
+                    if plan is None:
+                        self._send_json({"error": "not found"}, status=404)
+                    else:
+                        self._send_json(plan)
+                    return
+                if action == "history":
+                    date = (qs.get("date") or [""])[0]
+                    if not re.match(r"^\d{4}-\d{2}-\d{2}$", date or ""):
+                        raise ValueError("参数 date 非法")
+                    plan = strategy_load_history(sid, date)
+                    if plan is None:
+                        self._send_json({"error": "not found"}, status=404)
+                    else:
+                        self._send_json(plan)
+                    return
+            self._send_json({"error": "not found"}, status=404)
             return
 
         if path in ("/api/kline", "/api/quote", "/api/minute", "/api/finance"):

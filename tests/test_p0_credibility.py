@@ -320,6 +320,27 @@ class TestNotices(unittest.TestCase):
         self.assertEqual(counts["sc_notes"], 1)
         self.assertEqual(counts["cb_notes"], 1)
         self.assertEqual(counts["fb_flags"], 1)
+        # 所有标的提示行必须以 [标的名称(标的代码)] 开头，归属清晰可追溯
+        self.assertIn("- [南都物业(sh603506)]", text)
+        self.assertIn("[温氏转债(123107)]", text)
+        self.assertIn("[IC/IM期指基差策略(IC/IM)]", text)
+        section = text.split("## 二、", 1)[1].split("## 六、", 1)[0]
+        for line in section.splitlines():
+            s = line.strip()
+            if s.startswith("- "):
+                self.assertRegex(s, r"^- \[[^\]]+\([^)]+\)\]")
+
+    def test_risk_notice_has_usage_guide_scenarios_faq_and_boundaries(self):
+        sc, cb, fb, plan, bt_meta, *_ = self._build_fixture()
+        text, _ = app_main._render_risk_notice(plan, sc, cb, fb, bt_meta, 8)
+        for key in ("## 使用导航", "## 七、操作指引与执行步骤", "## 八、应用场景与使用示例",
+                    "## 九、常见问题与处理方案（FAQ）", "## 十、注意事项与合规边界"):
+            self.assertIn(key, text)
+        self.assertIn("python src/main.py", text)
+        self.assertIn("适用边界", text)
+        self.assertIn("Q10", text)
+        self.assertIn("rules.json", text)
+        self.assertIn("paper_only", text)
 
     def test_risk_notice_no_stale_hardcode(self):
         sc, cb, fb, plan, bt_meta, *_ = self._build_fixture()

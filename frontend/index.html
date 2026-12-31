@@ -55,6 +55,8 @@ body {
 
 /* 桌面快捷方式按钮 */
 .shortcut-btn {
+  display: inline-block;
+  text-decoration: none;
   background: rgba(59,130,246,0.15);
   color: var(--blue);
   border: 1px solid var(--blue);
@@ -448,6 +450,7 @@ async function render() {
       <div class="timestamp">运行时间: ${esc(plan.timestamp)}</div>
     </div>
     <div style="text-align:right;display:flex;gap:8px;align-items:center;flex-wrap:wrap;justify-content:flex-end">
+      <a class="shortcut-btn" href="strategy.html" title="打开竞价/尾盘独立策略面板">⚡ 竞价/尾盘策略</a>
       <button class="shortcut-btn" id="btn-shortcut" onclick="createShortcut()" title="在桌面生成本页面快捷方式">🖥️ 桌面快捷方式</button>
       ${veto ? '<span class="badge badge-red">风控否决</span>' : '<span class="badge badge-green">已放行</span>'}
     </div>
@@ -579,11 +582,12 @@ reviewer 当前走 local_rules，非真实大模型复核。</div>
         }
         if (evalObj.data_as_of) html += `<li>数据截至: ${esc(evalObj.data_as_of)}</li>`;
         if (evalObj.data_sources && evalObj.data_sources.length) html += `<li>数据来源: ${esc(evalObj.data_sources.join('；'))}</li>`;
-        if (evalObj.data_gaps && evalObj.data_gaps.length) html += `<li style="color:var(--text-dim)">数据缺口: ${esc(evalObj.data_gaps.join('；'))}</li>`;
-        if (evalObj.invalidation && evalObj.invalidation.length) html += `<li style="color:var(--yellow)">失效条件: ${esc(evalObj.invalidation.join('；'))}</li>`;
+        const tag = `[${name}(${code})]`;
+        if (evalObj.data_gaps && evalObj.data_gaps.length) html += `<li style="color:var(--text-dim)">${esc(tag)} 数据缺口: ${esc(evalObj.data_gaps.join('；'))}</li>`;
+        if (evalObj.invalidation && evalObj.invalidation.length) html += `<li style="color:var(--yellow)">${esc(tag)} 失效条件: ${esc(evalObj.invalidation.join('；'))}</li>`;
         if (flags.length > 0) {
           html += `<li style="margin-top:4px;color:var(--yellow)">风险标记:</li>`;
-          flags.forEach(f => { html += `<li style="padding-left:12px;color:var(--yellow)">- ${esc(f)}</li>`; });
+          flags.forEach(f => { html += `<li style="padding-left:12px;color:var(--yellow)">- ${esc(tag)} ${esc(f)}</li>`; });
         }
         html += `</ul></div>`;
       }
@@ -630,9 +634,11 @@ reviewer 当前走 local_rules，非真实大模型复核。</div>
       riskSections.forEach(sec => {
         const lines = sec.trim().split('\n').filter(l => l.trim() && !l.startsWith('##'));
         lines.forEach(line => {
-          const isFlag = line.trim().startsWith('- ');
+          const trimmed = line.trim();
+          const isFlag = trimmed.startsWith('- ');
           const isWarn = line.includes('⚠️');
-          html += `<div class="risk-item ${isFlag?'yellow':''}">${isWarn?'⚠️ ':''}${esc(line.replace(/^- /,'').replace(/\*\*/g,''))}</div>`;
+          const clean = trimmed.replace(/^- /, '').replace(/^### /, '').replace(/\*\*/g, '');
+          html += `<div class="risk-item ${isFlag?'yellow':''}">${isWarn?'⚠️ ':''}${esc(clean)}</div>`;
         });
       });
       html += `</div>`;
@@ -1044,10 +1050,11 @@ async function openKlineModal(code, name, assetType, el) {
     if (evalInfo.premium_rate != null) html += `溢价率: ${esc(evalInfo.premium_rate)}%　`;
     if (evalInfo.double_low) html += `双低值: ${esc(evalInfo.double_low)}　`;
     if (evalInfo.basis_percentile) html += `贴水分位: ${esc(evalInfo.basis_percentile)}　`;
+    const tag = `[${name}(${code})]`;
     if (evalInfo.risk_flags && evalInfo.risk_flags.length) {
-      html += `<br><span class="flag">风险标记:</span> ` + evalInfo.risk_flags.map(f => esc(f)).join('；');
+      html += `<br><span class="flag">风险标记:</span> ` + evalInfo.risk_flags.map(f => `${esc(tag)} ${esc(f)}`).join('；');
     }
-    if (evalInfo.action_note) html += `<br>操作建议: ${esc(evalInfo.action_note)}`;
+    if (evalInfo.action_note) html += `<br>${esc(tag)} 操作建议: ${esc(evalInfo.action_note)}`;
     extra.innerHTML = html;
   }
 }

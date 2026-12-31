@@ -258,7 +258,7 @@ class TestAlertAndDailyRun(unittest.TestCase):
         model = json.loads((BASE_DIR / "config" / "factor_model.json").read_text(encoding="utf-8"))
         self.assertEqual(rules["small_cap"]["top_n"], 10)
         self.assertEqual(model.get("top_n"), 10)
-        self.assertEqual(len(model.get("weights") or {}), 6)
+        self.assertEqual(len(model.get("weights") or {}), 9)
 
 
 if __name__ == "__main__":

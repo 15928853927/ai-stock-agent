@@ -39,13 +39,17 @@ FACTOR_SPECS: dict[str, dict] = {
     "reversal": {"library_factor": "ret_5", "prior": -1, "desc": "短期反转（5日收益取反）"},
     "volume_reversal": {"library_factor": "volume_ratio", "prior": -1, "desc": "放量反转（量比取反）"},
     "amihud": {"library_factor": "amihud_60", "prior": 1, "desc": "Amihud 非流动性"},
+    "roe": {"library_factor": "roe", "prior": 1, "desc": "最新报告期净资产收益率 ROE"},
+    "gross_margin": {"library_factor": "gross_margin", "prior": 1, "desc": "销售毛利率"},
+    "ocf_quality": {"library_factor": "ocf_quality", "prior": 1, "desc": "现金流质量（每股经营现金流/每股净资产）"},
 }
 DEFAULT_PRIOR_WEIGHTS = {
     "bp": 1.0, "ep_ttm": 0.5, "low_vol": 1.0,
     "reversal": 0.5, "volume_reversal": 0.5, "amihud": 0.5,
+    "roe": 0.5, "gross_margin": 0.5, "ocf_quality": 0.5,
 }
 PRICE_RAW = {"vol_60", "ret_5", "volume_ratio", "amihud_60"}
-FUND_RAW = {"bp", "ep_ttm"}
+FUND_RAW = {"bp", "ep_ttm", "roe", "gross_margin", "ocf_quality"}
 
 
 def _sanitize_weights(raw: dict | None, metrics: dict | None = None) -> tuple[dict[str, float], dict]:

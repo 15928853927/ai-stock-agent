@@ -23,6 +23,11 @@ def load_rules() -> dict:
 def filter_candidates(stocks: list, rules: dict) -> tuple:
     """返回 (passed, filtered_out)。filtered_out 含 code+reason 列表。"""
     rc = rules["small_cap"]
+    liq = rc.get("liquidity_filter") or {}
+    liq_enabled = bool(liq.get("enabled"))
+    min_liq_days = int(liq.get("min_days", 15))
+    min_avg_amount = float(liq.get("min_avg_amount", 0) or 0)
+    min_avg_turnover = float(liq.get("min_avg_turnover", 0) or 0)
     passed = []
     filtered_out = []
     for s in stocks:
@@ -37,6 +42,18 @@ def filter_candidates(stocks: list, rules: dict) -> tuple:
             reasons.append("净利润TTM<1亿")
         if s.get("pb", 999) > rc["pb_max"]:
             reasons.append("PB>3")
+        if liq_enabled:
+            liq_days = s.get("liquidity_days")
+            avg_amount = s.get("avg_amount_20d")
+            avg_turnover = s.get("avg_turnover_20d")
+            if liq_days is None or avg_amount is None or int(liq_days) < min_liq_days:
+                reasons.append("流动性数据不足")
+            else:
+                if min_avg_amount > 0 and float(avg_amount) < min_avg_amount:
+                    reasons.append("20日日均成交额不足")
+                if min_avg_turnover > 0 and (avg_turnover is None
+                                             or float(avg_turnover) < min_avg_turnover):
+                    reasons.append("20日日均换手率不足")
         if reasons:
             filtered_out.append({"code": s.get("code"), "name": s.get("name"), "reason": reasons})
         else:
@@ -143,17 +160,26 @@ def run(input_path: str = None, output_path: str = None) -> dict:
     filtered_out_detail = filtered_out[:100]
 
     target_weight = rules["small_cap"]["layer_weight_cap"]
-    current_weight = 0.12
+    try:
+        from src import portfolio_tracker
+        current_weight = portfolio_tracker.get_current_weights(rules).get("small_cap", target_weight)
+    except Exception:
+        current_weight = target_weight
 
     passed_out = []
     for s in passed:
         item = {
             "code": s["code"],
             "name": s["name"],
+            "last": s.get("last"),
             "market_cap": s.get("market_cap"),
+            "float_mv": s.get("float_mv"),
             "net_profit_ttm": s.get("net_profit_ttm"),
             "pb": s.get("pb"),
             "listed_years": s.get("listed_years"),
+            "avg_amount_20d": s.get("avg_amount_20d"),
+            "avg_turnover_20d": s.get("avg_turnover_20d"),
+            "liquidity_days": s.get("liquidity_days"),
             "fund_source": s.get("fund_source"),
         }
         for k in ("factor_score", "selection_score", "size_score",
@@ -175,6 +201,7 @@ def run(input_path: str = None, output_path: str = None) -> dict:
         "filtered_summary": reason_summary,
         "input_source": actual_source,
         "data_source": data_source,
+        "liquidity_filter": rules["small_cap"].get("liquidity_filter") or {"enabled": False},
         "target_weight": target_weight,
         "current_weight": current_weight,
         "factor_model": factor_model_meta,

@@ -5,17 +5,19 @@ factor_walkforward.py — 因子复合选股的滚动样本外验证（walk-forw
   1) 历史股票池：剔除北交所/停牌/涨停/ST，并要求 as-of 财报满足
      PB<=3、TTM 净利润>=1亿、上市满1年（使用 symbols.first_date）
   2) 小市值候选池 = 满足条件的股票中按市值代理最小 top_n*pool_multiplier 只
-  3) 因子复合分 = 横截面百分位（按先验方向取反）加权；仅用训练期估计的权重
+  3) 因子复合分 = 横截面百分位（按先验方向取反）加权
+     - --weight-mode equal（默认）：9 因子等权先验 1/N，无训练参数（P8 候选口径）
+     - --weight-mode learned：权重仅用训练窗口 [i, i+train) 的 Rank IC 门控估计
   4) 每期持有 top_n 等权，持有 horizon 个交易日后调仓（扣双边成本与换手）
 
 严格样本外:
-  - 权重仅用训练窗口 [i, i+train) 的 Rank IC 估计
-  - 冻结后只用于紧随其后的测试窗口 [i+train, i+train+test)
+  - learned 模式权重仅用训练窗口，冻结后只用于紧随其后的测试窗口
+  - equal 模式权重固定为先验等权，所有 OOS 期不参与任何参数估计
   - 对比基线 = 候选池内最小市值 top_n（不使用任何因子）
 
 用法:
   python scripts/factor_walkforward.py
-  python scripts/factor_walkforward.py --train-periods 24 --test-periods 6 --top-n 10 --no-write-model
+  python scripts/factor_walkforward.py --weight-mode learned --train-periods 24 --test-periods 6 --top-n 10 --no-write-model
 """
 from __future__ import annotations
 
@@ -48,9 +50,11 @@ MODEL_PATH = BASE_DIR / "config" / "factor_model.json"
 LOG_PATH = BASE_DIR / "logs" / "factor_walkforward.log"
 
 PRIORS = {k: v["prior"] for k, v in live.FACTOR_SPECS.items()}
-PRICE_RAW = {"low_vol": "vol_60", "reversal": "ret_5",
-             "volume_reversal": "volume_ratio", "amihud": "amihud_60"}
-FUND_RAW = {"bp": "bp", "ep_ttm": "ep_ttm"}
+# 按 library 因子类别自动映射，避免 live.FACTOR_SPECS 扩展后遗漏面板
+PRICE_RAW = {k: v["library_factor"] for k, v in live.FACTOR_SPECS.items()
+             if v["library_factor"] in library.PRICE_FACTORS}
+FUND_RAW = {k: v["library_factor"] for k, v in live.FACTOR_SPECS.items()
+            if v["library_factor"] in library.FUNDAMENTAL_FACTORS}
 
 
 def _log(msg: str) -> None:
@@ -168,12 +172,17 @@ def _excess_stats(records: list[dict], strategy_key: str, ppy: float) -> dict:
 
 def _render_md(report: dict) -> str:
     o = report["oos"]
+    mode = report["methodology"].get("weight_mode", "learned")
+    primary_label = "等权先验 9 因子（1/N，无训练参数）" if mode == "equal" else "Walk-forward 学习权重"
+    alt_label = "IC 学习权重（诊断）" if mode == "equal" else "等权先验（诊断）"
+    alt_key = "learned_ic" if mode == "equal" else "equal_prior"
     lines = [
         "# 因子选股滚动样本外验证（Walk-Forward OOS）",
         "",
         f"- 生成时间：{report['generated_at']}",
         f"- 数据区间：{report['data']['start']} ~ {report['data']['end']}（共 {report['data']['n_periods']} 个调仓期）",
         f"- OOS 期数：{o['n_periods']}（{o['start']} ~ {o['end']}）",
+        f"- 模型权重口径：{mode}（equal=等权先验 1/N；learned=训练期 Rank IC 门控学习）",
         f"- 规则：每 {report['methodology']['rebalance_days']} 交易日调仓，持有 {report['methodology']['horizon_days']} 日，"
         f"top_n={report['methodology']['top_n']}，小市值候选池倍数={report['methodology']['pool_multiplier']}，"
         f"训练窗口={report['methodology']['train_periods']} 期，测试窗口={report['methodology']['test_periods']} 期",
@@ -190,8 +199,10 @@ def _render_md(report: dict) -> str:
     def num(v):
         return "-" if v is None else f"{v}"
 
-    for key, label in (("walkforward", "Walk-forward 学习权重"), ("equal_prior", "等权先验（诊断）")):
-        m = o[key]
+    for key, label in (("walkforward", primary_label), (alt_key, alt_label)):
+        m = o.get(key)
+        if not m:
+            continue
         lines.append(
             f"| {label} | {m['n_periods']} | {pct(m['strategy'].get('cumulative_return'))} | "
             f"{pct(m['strategy'].get('annualized_return'))} | {pct(m['strategy'].get('max_drawdown'))} | "
@@ -203,22 +214,38 @@ def _render_md(report: dict) -> str:
         f"| 基准：最小市值 top_n | {o['n_periods']} | {pct(b.get('cumulative_return'))} | "
         f"{pct(b.get('annualized_return'))} | {pct(b.get('max_drawdown'))} | {num(b.get('sharpe'))} | - | - | - | - |"
     )
-    lines += ["", "## 各窗口训练权重与样本外表现（Walk-forward）", "",
-              "| 训练区间 | 测试区间 | 权重（归一化） | 策略累计(净) | 基准累计(净) | 策略最大回撤 | 相对胜率 |",
-              "|---|---|---|---|---|---|---|"]
-    for w in report["windows"]:
-        wtxt = ", ".join(f"{k}={v:.2f}" for k, v in w["weights"].items())
-        met = w["test_metrics"]
-        lines.append(
-            f"| {w['train_start']}~{w['train_end']} | {w['test_start']}~{w['test_end']} | {wtxt} | "
-            f"{pct(met['walkforward']['strategy'].get('cumulative_return'))} | "
-            f"{pct(met['walkforward']['baseline'].get('cumulative_return'))} | "
-            f"{pct(met['walkforward']['strategy'].get('max_drawdown'))} | "
-            f"{pct(met['walkforward']['win_rate_vs_baseline'])} |"
-        )
+    if mode == "equal":
+        lines += ["", "## 各窗口样本外表现（等权先验 + IC 学习权重诊断）", "",
+                  "| 测试区间 | 应用权重 | 学习权重（诊断） | 策略累计(净) | 基准累计(净) | 策略最大回撤 | 相对胜率 |",
+                  "|---|---|---|---|---|---|---|"]
+        for w in report["windows"]:
+            wtxt = ", ".join(f"{k}={v:.2f}" for k, v in w["weights"].items())
+            ltxt = ", ".join(f"{k}={v:.2f}" for k, v in (w.get("learned_weights") or {}).items())
+            met = w["test_metrics"]
+            lines.append(
+                f"| {w['test_start']}~{w['test_end']} | {wtxt} | {ltxt} | "
+                f"{pct(met['walkforward']['strategy'].get('cumulative_return'))} | "
+                f"{pct(met['walkforward']['baseline'].get('cumulative_return'))} | "
+                f"{pct(met['walkforward']['strategy'].get('max_drawdown'))} | "
+                f"{pct(met['walkforward']['win_rate_vs_baseline'])} |"
+            )
+    else:
+        lines += ["", "## 各窗口训练权重与样本外表现（Walk-forward）", "",
+                  "| 训练区间 | 测试区间 | 权重（归一化） | 策略累计(净) | 基准累计(净) | 策略最大回撤 | 相对胜率 |",
+                  "|---|---|---|---|---|---|---|"]
+        for w in report["windows"]:
+            wtxt = ", ".join(f"{k}={v:.2f}" for k, v in w["weights"].items())
+            met = w["test_metrics"]
+            lines.append(
+                f"| {w['train_start']}~{w['train_end']} | {w['test_start']}~{w['test_end']} | {wtxt} | "
+                f"{pct(met['walkforward']['strategy'].get('cumulative_return'))} | "
+                f"{pct(met['walkforward']['baseline'].get('cumulative_return'))} | "
+                f"{pct(met['walkforward']['strategy'].get('max_drawdown'))} | "
+                f"{pct(met['walkforward']['win_rate_vs_baseline'])} |"
+            )
     sens = o.get("size_anchor_sensitivity") or []
     if sens:
-        lines += ["", "## 市值锚定比例敏感性（同一 OOS 区间与训练权重）", "",
+        lines += ["", "## 市值锚定比例敏感性（同一 OOS 区间与模型权重）", "",
                   "| size_anchor | 累计收益(净) | 年化(净) | 最大回撤(净) | 夏普(净) | 超额累计 | 相对胜率 | 平均换手 |",
                   "|---|---|---|---|---|---|---|---|"]
         for s in sens:
@@ -227,7 +254,7 @@ def _render_md(report: dict) -> str:
                 f"{pct(s['max_drawdown_net'])} | {num(s['sharpe_net'])} | {pct(s['excess_cumulative'])} | "
                 f"{pct(s['win_rate_vs_baseline'])} | {s['avg_turnover']} |"
             )
-        lines += ["", "> 注：0=纯因子排序（初版，OOS 跑输基线）；1≈纯小市值基线。0.5 为保留小市值暴露的折中方案，"
+        lines += ["", "> 注：0=纯因子排序；1≈纯小市值基线。0.5 为保留小市值暴露的折中方案，"
                       "但锚定比例是在同一 OOS 区间敏感性对比后选定，存在选择偏差风险，需以纸面跟踪与未来数据继续验证。"]
     cs = o.get("cost_stress") or []
     if cs:
@@ -269,8 +296,10 @@ def _render_md(report: dict) -> str:
                 f"{pct(s['max_drawdown_net'])} | {num(s['sharpe_net'])} | {pct(s['excess_cumulative'])} | "
                 f"{s['avg_turnover']} |")
     fm = report.get("final_model") or {}
-    lines += ["", "## 当前实盘模型（仅用最新训练窗口生成）", "",
-              f"- 训练区间：{(fm.get('fitted_on') or {}).get('train_start')} ~ {(fm.get('fitted_on') or {}).get('train_end')}"
+    fm_title = ("## 当前候选模型（等权先验 1/N，固定权重）" if mode == "equal"
+                else "## 当前实盘模型（仅用最新训练窗口生成）")
+    lines += ["", fm_title, "",
+              f"- 训练区间（诊断参考）：{(fm.get('fitted_on') or {}).get('train_start')} ~ {(fm.get('fitted_on') or {}).get('train_end')}"
               f"（{(fm.get('fitted_on') or {}).get('n_periods')} 期）",
               f"- 权重：{json.dumps(fm.get('weights', {}), ensure_ascii=False)}",
               "", "## 方法学与已知局限（重要）", ""]
@@ -293,6 +322,8 @@ def main() -> int:
     ap.add_argument("--pool-multiplier", type=int, default=5)
     ap.add_argument("--size-anchor", type=float, default=0.5,
                     help="市值锚定权重 0~1（0=纯因子排序, 0.5=因子与小市值各半, 1=纯小市值）")
+    ap.add_argument("--weight-mode", choices=("equal", "learned"), default="equal",
+                    help="equal=9因子等权先验 1/N（默认，无训练参数）；learned=训练期 Rank IC 门控学习权重")
     ap.add_argument("--db", default=str(TDX_DB))
     ap.add_argument("--research-db", default=str(research_db.RESEARCH_DB))
     ap.add_argument("--output", default=str(OUT_DIR / "factor_walkforward.json"))
@@ -355,26 +386,35 @@ def main() -> int:
         return 1
 
     # 构建样本外执行计划: (日期, 所属窗口权重)，按日期升序去重
+    equal_weights = {k: round(1.0 / len(PRIORS), 6) for k in PRIORS}
     plan: dict[str, dict[str, float]] = {}
+    plan_learned: dict[str, dict[str, float]] = {}
     windows_out = []
     details_by_win = []
     for ts, te, xs, xe in windows_spec:
         train_dates = rebalance_dates[ts:te]
         test_dates = rebalance_dates[xs:xe]
-        weights, detail = wf.compute_train_weights(
+        learned_weights, detail = wf.compute_train_weights(
             factor_panels, PRIORS, train_dates, elig_mask, fwd)
+        weights = equal_weights if args.weight_mode == "equal" else learned_weights
         if not weights:
             _log(f"窗口 {train_dates[0]}~{train_dates[-1]} 无有效权重，跳过")
             continue
         for dt in test_dates:
             plan[dt] = weights
+            plan_learned[dt] = learned_weights
         windows_out.append({
             "train_start": train_dates[0], "train_end": train_dates[-1],
             "test_start": test_dates[0], "test_end": test_dates[-1],
-            "weights": weights, "train_ic_detail": detail,
+            "weights": weights, "learned_weights": learned_weights,
+            "train_ic_detail": detail,
         })
         details_by_win.append((weights, test_dates, train_dates))
-        _log(f"窗口训练 {train_dates[0]}~{train_dates[-1]} -> 测试 {test_dates[0]}~{test_dates[-1]} 权重={weights}")
+        if args.weight_mode == "equal":
+            _log(f"窗口 {train_dates[0]}~{train_dates[-1]} -> 测试 {test_dates[0]}~{test_dates[-1]} "
+                 f"等权权重={weights}；学习权重(诊断)={learned_weights}")
+        else:
+            _log(f"窗口训练 {train_dates[0]}~{train_dates[-1]} -> 测试 {test_dates[0]}~{test_dates[-1]} 权重={weights}")
 
     oos_dates = sorted(plan)
     if not oos_dates:
@@ -383,10 +423,17 @@ def main() -> int:
     records_wf = _run_strategy(
         oos_dates, plan, factor_panels, elig_mask, fwd, mcap,
         args.top_n, args.pool_multiplier, cost_rate, size_anchor=args.size_anchor)
-    equal_w = {dt: {k: 1.0 / len(PRIORS) for k in PRIORS} for dt in oos_dates}
-    records_eq = _run_strategy(
-        oos_dates, equal_w, factor_panels, elig_mask, fwd, mcap,
-        args.top_n, args.pool_multiplier, cost_rate, size_anchor=args.size_anchor)
+    equal_w = {dt: equal_weights for dt in oos_dates}
+    if args.weight_mode == "equal":
+        records_eq = records_wf
+        records_learned = _run_strategy(
+            oos_dates, plan_learned, factor_panels, elig_mask, fwd, mcap,
+            args.top_n, args.pool_multiplier, cost_rate, size_anchor=args.size_anchor)
+    else:
+        records_eq = _run_strategy(
+            oos_dates, equal_w, factor_panels, elig_mask, fwd, mcap,
+            args.top_n, args.pool_multiplier, cost_rate, size_anchor=args.size_anchor)
+        records_learned = records_wf
     # 市值锚定比例敏感性（同一 OOS 区间与 walk-forward 权重，仅改混合比例）
     sensitivity = []
     for anchor in (0.0, 0.25, 0.5, 0.75, 1.0):
@@ -493,25 +540,27 @@ def main() -> int:
 
     # 各窗口独立统计
     for i, (weights, test_dates, _train_dates) in enumerate(details_by_win):
-        w_dates = [d for d in oos_dates if d in set(test_dates)]
-        sub_rec = [r for r in records_wf if r["date"] in set(w_dates)]
+        w_dates = set(test_dates)
+        sub_rec = [r for r in records_wf if r["date"] in w_dates]
         if not sub_rec:
             windows_out[i]["test_metrics"] = {"n_periods": 0}
             continue
         windows_out[i]["test_metrics"] = {
             "n_periods": len(sub_rec),
             "walkforward": _excess_stats(sub_rec, "strategy", ppy),
-            "equal_prior": _excess_stats(records_eq, "strategy", ppy) if False else None,
+            "equal_prior": _excess_stats(
+                [r for r in records_eq if r["date"] in w_dates], "strategy", ppy),
+            "learned_ic": _excess_stats(
+                [r for r in records_learned if r["date"] in w_dates], "strategy", ppy),
         }
-        # 每窗口单独计算 equal_prior 指标（标准）
-        sub_eq = [r for r in records_eq if r["date"] in set(w_dates)]
-        windows_out[i]["test_metrics"]["equal_prior"] = _excess_stats(sub_eq, "strategy", ppy)
 
     oos_summary = {
         "n_periods": len(records_wf),
         "start": records_wf[0]["date"], "end": records_wf[-1]["date"],
+        "model_mode": args.weight_mode,
         "walkforward": _excess_stats(records_wf, "strategy", ppy),
         "equal_prior": _excess_stats(records_eq, "strategy", ppy),
+        "learned_ic": _excess_stats(records_learned, "strategy", ppy),
         "baseline": wf.summarize_returns(
             [r["baseline"]["net"] for r in records_wf],
             [r["baseline"]["gross"] for r in records_wf], ppy)["net"],
@@ -525,19 +574,28 @@ def main() -> int:
              "strategy_net": round(r["strategy"]["net"], 6),
              "strategy_gross": round(r["strategy"]["gross"], 6),
              "strategy_turnover": round(r["strategy"]["turnover"], 4),
+             "strategy_picks": r["strategy"]["picks"],
              "baseline_net": round(r["baseline"]["net"], 6),
-             "baseline_gross": round(r["baseline"]["gross"], 6)}
+             "baseline_gross": round(r["baseline"]["gross"], 6),
+             "baseline_picks": r["baseline"]["picks"]}
             for r in records_wf
         ],
     }
 
-    # 当前实盘模型: 用最近 train_periods 个调仓期（含最新可得数据）估计权重
+    # 最新训练窗口权重（始终计算作为诊断参考；equal 模式下仅用于记录，不进入模型权重）
     n = len(rebalance_dates)
     latest_train = rebalance_dates[max(0, n - args.train_periods):n]
-    final_weights, final_detail = wf.compute_train_weights(
+    learned_final, final_detail = wf.compute_train_weights(
         factor_panels, PRIORS, latest_train, elig_mask, fwd)
+    if args.weight_mode == "equal":
+        final_weights = dict(equal_weights)
+        model_type = "equal_prior"
+    else:
+        final_weights = learned_final
+        model_type = "walkforward_ic_gated"
     final_model = {
-        "model_type": "walkforward_ic_gated",
+        "model_type": model_type,
+        "weight_mode": args.weight_mode,
         "fitted_on": {
             "train_start": latest_train[0] if latest_train else None,
             "train_end": latest_train[-1] if latest_train else None,
@@ -546,6 +604,7 @@ def main() -> int:
         "generated_at": datetime.now().isoformat(timespec="seconds"),
         "priors": PRIORS,
         "weights": final_weights,
+        "learned_weights_latest_train": learned_final,
         "train_ic_detail": final_detail,
         "top_n": args.top_n,
         "pool_multiplier": args.pool_multiplier,
@@ -562,6 +621,8 @@ def main() -> int:
             "train_periods": args.train_periods, "test_periods": args.test_periods,
             "step": args.step, "top_n": args.top_n, "pool_multiplier": args.pool_multiplier,
             "size_anchor": args.size_anchor,
+            "weight_mode": args.weight_mode,
+            "factor_keys": list(PRIORS),
             "factor_priors": PRIORS,
             "cost_model": "config/trading_cost.json（佣金/过户费/印花税按日档/滑点）",
             "eligibility": "剔除北交所/停牌/涨停/已知ST; as-of PB<=3; TTM归母净利润>=1亿; 上市>=1年",
@@ -579,7 +640,9 @@ def main() -> int:
             "以收盘价调仓成交并近似涨跌停/停牌限制，未模拟盘中滑点与冲击成本",
             "上市满 1 年使用本地通达信 symbols.first_date；ST 使用 as-of 财报简称（季度快照）",
             "行情历史自 2021-01 起，样本期 2022-01~2026-11，跨市场周期有限，不保证未来有效",
-            "因子权重按训练期 Rank IC 门控学习；市值锚定比例 0.5 在同一样本外区间比较后选定，存在选择偏差，未做多重检验校正",
+            f"模型权重口径（{args.weight_mode}）、市值锚定比例 0.5 与 9 因子集合（加入 roe/gross_margin/ocf_quality）"
+            "均是在同一历史样本外区间比较后选定，存在选择偏差，未做多重检验校正；"
+            "详见 data/research/factor_optimization.md",
         ],
         "disclaimer": "本报告仅用于历史统计验证，不构成任何投资建议；历史表现不代表未来收益。",
     }
@@ -589,21 +652,21 @@ def main() -> int:
     out_path.write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
     md_path = out_path.with_suffix(".md")
     md_path.write_text(_render_md(report), encoding="utf-8")
-    _log(f"完成: OOS {oos_summary['n_periods']} 期; "
-         f"WF累计净={oos_summary['walkforward']['strategy'].get('cumulative_return')}, "
+    _log(f"完成({args.weight_mode}): OOS {oos_summary['n_periods']} 期; "
+         f"模型累计净={oos_summary['walkforward']['strategy'].get('cumulative_return')}, "
          f"基线累计净={oos_summary['baseline'].get('cumulative_return')}, "
-         f"WF超额={oos_summary['walkforward'].get('excess_cumulative')}, "
+         f"模型超额={oos_summary['walkforward'].get('excess_cumulative')}, "
          f"胜率={oos_summary['walkforward'].get('win_rate_vs_baseline')}, 耗时={report['elapsed_seconds']}s")
 
     if not args.no_write_model:
         mp = Path(args.model_path)
         mp.parent.mkdir(parents=True, exist_ok=True)
         model_doc = {
-            "_note": "由 scripts/factor_walkforward.py 基于历史训练窗口自动生成；请重跑脚本更新权重，不要手工篡改。",
+            "_note": "由 scripts/factor_walkforward.py 基于历史数据/先验自动生成；请重跑脚本更新权重，不要手工篡改。",
             **final_model,
         }
         mp.write_text(json.dumps(model_doc, ensure_ascii=False, indent=2), encoding="utf-8")
-        _log(f"已写入实盘模型权重 {mp}: {final_weights}")
+        _log(f"已写入模型权重 {mp}: {final_weights}")
     return 0
 
 

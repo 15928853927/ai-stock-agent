@@ -71,7 +71,11 @@ def run(input_path: str = None, output_path: str = None) -> dict:
     )
 
     target_weight = fr["layer_weight_cap"]
-    current_weight = 0.05
+    try:
+        from src import portfolio_tracker
+        current_weight = portfolio_tracker.get_current_weights(rules).get("futures", target_weight)
+    except Exception:
+        current_weight = target_weight
 
     result = {
         "layer": "futures_basis",
@@ -84,6 +88,8 @@ def run(input_path: str = None, output_path: str = None) -> dict:
         },
         "target_weight": target_weight,
         "current_weight": current_weight,
+        # 近月合约明细(合约代码/期货价/现货价/到期日), 仅供影子组合跟踪与审计, 不参与裁决
+        "contract_detail": (live.get("detail") or {}) if live else {},
     }
 
     if output_path is None:

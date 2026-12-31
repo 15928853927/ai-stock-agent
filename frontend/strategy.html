@@ -1,0 +1,78 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>竞价/尾盘/波段策略面板</title>
+<style>
+  :root {
+    --bg: #0b1224; --bg-card: #111a30; --border: #22304d;
+    --text: #e6edf7; --text-dim: #8b9bb4;
+    --blue: #3b82f6; --green: #22c55e; --red: #ef4444; --yellow: #eab308;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text); font-family: -apple-system, "Segoe UI", "Microsoft YaHei", sans-serif; font-size: 14px; }
+  .wrap { max-width: 1180px; margin: 0 auto; padding: 18px; }
+  .top { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; flex-wrap: wrap; margin-bottom: 14px; }
+  h1 { font-size: 20px; margin: 0 0 4px; }
+  .sub { color: var(--text-dim); font-size: 12px; }
+  a.btn, button.btn {
+    display: inline-block; padding: 6px 12px; border-radius: 6px; border: 1px solid var(--border);
+    background: transparent; color: var(--text); text-decoration: none; cursor: pointer; font-size: 12px;
+  }
+  a.btn:hover, button.btn:hover { border-color: var(--blue); color: var(--blue); }
+  .tabs { display: flex; gap: 8px; margin: 12px 0; flex-wrap: wrap; }
+  .tab { padding: 7px 14px; border-radius: 8px; border: 1px solid var(--border); background: transparent; color: var(--text-dim); cursor: pointer; font-size: 13px; }
+  .tab.active { background: rgba(59,130,246,0.18); color: var(--blue); border-color: var(--blue); }
+  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 10px; margin-bottom: 12px; }
+  .card { background: var(--bg-card); border: 1px solid var(--border); border-radius: 10px; padding: 12px; }
+  .card .k { color: var(--text-dim); font-size: 11px; margin-bottom: 4px; }
+  .card .v { font-size: 17px; font-weight: 650; word-break: break-all; }
+  .badge { display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 11px; font-weight: 600; }
+  .badge-green { background: rgba(34,197,94,0.15); color: var(--green); }
+  .badge-yellow { background: rgba(234,179,8,0.15); color: var(--yellow); }
+  .badge-red { background: rgba(239,68,68,0.15); color: var(--red); }
+  .badge-gray { background: rgba(139,155,180,0.15); color: var(--text-dim); }
+  .panel { background: var(--bg-card); border: 1px solid var(--border); border-radius: 10px; padding: 12px; margin-bottom: 12px; }
+  .panel h2 { font-size: 14px; margin: 0 0 10px; }
+  table { width: 100%; border-collapse: collapse; font-size: 12px; }
+  th, td { padding: 7px 6px; text-align: left; border-bottom: 1px solid rgba(34,48,77,0.6); vertical-align: top; }
+  th { color: var(--text-dim); font-weight: 600; }
+  .warn { background: rgba(234,179,8,0.1); border: 1px solid rgba(234,179,8,0.4); color: var(--yellow); border-radius: 8px; padding: 8px 10px; font-size: 12px; margin-bottom: 10px; }
+  .err { background: rgba(239,68,68,0.1); border: 1px solid rgba(239,68,68,0.4); color: var(--red); border-radius: 8px; padding: 8px 10px; font-size: 12px; margin-bottom: 10px; }
+  .muted { color: var(--text-dim); font-size: 12px; }
+  .footer { color: var(--text-dim); font-size: 11px; line-height: 1.7; margin-top: 16px; }
+  .pill { display: inline-block; margin: 2px 4px 2px 0; padding: 1px 6px; border-radius: 4px; background: rgba(139,155,180,0.15); font-size: 10px; color: var(--text-dim); }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="top">
+    <div>
+      <h1>竞价 / 尾盘 / 波段独立策略面板</h1>
+      <div class="sub" id="updated-at">加载中...</div>
+    </div>
+    <div style="display:flex;gap:8px;flex-wrap:wrap">
+      <a class="btn" href="/frontend/index.html">← 返回主面板</a>
+      <button class="btn" onclick="refreshAll(true)">刷新</button>
+    </div>
+  </div>
+
+  <div class="tabs" id="tabs">
+    <button class="tab active" data-id="auction_momentum">09:15-09:25 竞价选股</button>
+    <button class="tab" data-id="tail_1430">14:30 尾盘选股</button>
+    <button class="tab" data-id="swing_selector">波段选股（5-20日）</button>
+  </div>
+
+  <div id="paper"><div class="muted">纸面账户加载中...</div></div>
+
+  <div id="content"><div class="muted">加载中...</div></div>
+
+  <div class="footer">
+    仅为量化研究/模拟信号展示，不构成投资建议或收益承诺；不连接券商、不自动下单。实盘需人工确认并自行承担风险。<br>
+    策略数据来自独立产物 <code>/api/strategy/&lt;id&gt;/latest</code>，不覆盖现有主组合的 rebalance_plan.json。
+  </div>
+</div>
+<script src="/frontend/js/strategy_panel.js"></script>
+</body>
+</html>

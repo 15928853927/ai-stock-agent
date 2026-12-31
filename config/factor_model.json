@@ -1,27 +1,45 @@
 {
-  "_note": "由 scripts/factor_walkforward.py 基于历史训练窗口自动生成；请重跑脚本更新权重，不要手工篡改。",
-  "model_type": "walkforward_ic_gated",
+  "_note": "由 scripts/factor_walkforward.py 基于历史数据/先验自动生成；请重跑脚本更新权重，不要手工篡改。",
+  "model_type": "equal_prior",
+  "weight_mode": "equal",
   "fitted_on": {
     "train_start": "2024-12-24",
     "train_end": "2026-11-19",
     "n_periods": 24
   },
-  "generated_at": "2026-12-28T21:51:27",
+  "generated_at": "2026-12-28T23:05:15",
   "priors": {
     "bp": 1,
     "ep_ttm": 1,
     "low_vol": -1,
     "reversal": -1,
     "volume_reversal": -1,
-    "amihud": 1
+    "amihud": 1,
+    "roe": 1,
+    "gross_margin": 1,
+    "ocf_quality": 1
   },
   "weights": {
-    "bp": 0.098931,
-    "ep_ttm": 0.167054,
-    "low_vol": 0.158606,
-    "reversal": 0.258538,
-    "volume_reversal": 0.135645,
-    "amihud": 0.181226
+    "bp": 0.111111,
+    "ep_ttm": 0.111111,
+    "low_vol": 0.111111,
+    "reversal": 0.111111,
+    "volume_reversal": 0.111111,
+    "amihud": 0.111111,
+    "roe": 0.111111,
+    "gross_margin": 0.111111,
+    "ocf_quality": 0.111111
+  },
+  "learned_weights_latest_train": {
+    "bp": 0.083334,
+    "ep_ttm": 0.140717,
+    "low_vol": 0.133601,
+    "reversal": 0.217778,
+    "volume_reversal": 0.11426,
+    "amihud": 0.152654,
+    "roe": 0.097986,
+    "gross_margin": 0.014165,
+    "ocf_quality": 0.045504
   },
   "train_ic_detail": {
     "bp": {
@@ -59,6 +77,24 @@
       "mean_ic": 0.04651,
       "oriented_ic": 0.04651,
       "weight_raw": 0.04651
+    },
+    "roe": {
+      "n_periods": 24,
+      "mean_ic": 0.02985,
+      "oriented_ic": 0.02985,
+      "weight_raw": 0.02985
+    },
+    "gross_margin": {
+      "n_periods": 24,
+      "mean_ic": 0.00432,
+      "oriented_ic": 0.00432,
+      "weight_raw": 0.00432
+    },
+    "ocf_quality": {
+      "n_periods": 24,
+      "mean_ic": 0.01386,
+      "oriented_ic": 0.01386,
+      "weight_raw": 0.01386
     }
   },
   "top_n": 10,

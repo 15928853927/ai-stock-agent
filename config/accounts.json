@@ -1,0 +1,14 @@
+{
+  "schema_version": "1.0",
+  "updated_at": "2026-12-29T00:00:00+08:00",
+  "note": "每个账户的 available_cash 为实际可用资金；自动匹配引擎以此为核心约束，按交易日幂等占用，不超配。修改后调度器会自动检测并重匹配。",
+  "accounts": [
+    {
+      "account_id": "main",
+      "name": "主账户（1万元模拟）",
+      "available_cash": 10000.0,
+      "reserved_cash": 0.0,
+      "enabled": true
+    }
+  ]
+}

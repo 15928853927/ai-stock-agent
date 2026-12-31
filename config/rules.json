@@ -8,6 +8,13 @@
       "bse"
     ],
     "min_listed_years": 1,
+    "liquidity_filter": {
+      "enabled": true,
+      "window_days": 20,
+      "min_days": 15,
+      "min_avg_amount": 50000000,
+      "min_avg_turnover": 0.01
+    },
     "top_n": 10,
     "layer_weight_cap": 0.15,
     "single_stock_cap": 0.08,
@@ -21,10 +28,10 @@
   },
   "convertible": {
     "price_max": 120,
-    "premium_rate_max": 0.20,
+    "premium_rate_max": 0.2,
     "top_n": 10,
-    "layer_weight_cap": 0.20,
-    "single_bond_ratio": 0.30,
+    "layer_weight_cap": 0.2,
+    "single_bond_ratio": 0.3,
     "enhanced_filter": {
       "min_rating": "AA-",
       "max_call_risk_ratio": 0.85,
@@ -36,11 +43,399 @@
     "IC_discount_annualized_threshold_low": 0.04,
     "IM_discount_annualized_threshold_high": 0.08,
     "IM_discount_annualized_threshold_low": 0.04,
-    "layer_weight_cap": 0.30
+    "layer_weight_cap": 0.3
   },
   "portfolio": {
     "max_drawdown_warn": -0.15,
-    "drawdown_reduce_position_to": 0.50,
+    "drawdown_reduce_position_to": 0.5,
     "max_rebalance_failures": 3
+  },
+  "strategy_budget": {
+    "account_size": 10000,
+    "intraday_max_weight": 0.7,
+    "total_weight_cap": 0.8,
+    "reserve_cash_weight": 0.2,
+    "lot_size": 100,
+    "min_order_amount": 3000,
+    "slippage_bps": 30,
+    "round_trip_cost": 0.004,
+    "auction_momentum": {
+      "max_weight": 0.5,
+      "single_stock_cap": 0.4,
+      "max_positions": 1
+    },
+    "tail_1430": {
+      "max_weight": 0.5,
+      "single_stock_cap": 0.4,
+      "max_positions": 1
+    },
+    "swing_selector": {
+      "max_weight": 0.5,
+      "single_stock_cap": 0.4,
+      "max_positions": 1
+    },
+    "max_concurrent_positions": 2
+  },
+  "auction_momentum": {
+    "enabled": true,
+    "paper_only": true,
+    "strategy_version": "1.0.0",
+    "allowed_boards": [
+      "sh_main",
+      "sz_main"
+    ],
+    "exclude_st": true,
+    "min_price": 3.0,
+    "max_price": 35.0,
+    "min_listed_days": 60,
+    "yesterday_limit_up_required": true,
+    "yesterday_big_amount_min": 300000000,
+    "yesterday_turnover_min": 0.03,
+    "yesterday_turnover_max": 0.25,
+    "float_mv_min": 2000000000,
+    "float_mv_max": 15000000000,
+    "max_consecutive_boards": 2,
+    "auction_gap_min": 0.01,
+    "auction_gap_max": 0.06,
+    "auction_vol_ratio_min": 0.08,
+    "auction_vol_ratio_max": 0.25,
+    "min_score": 0.55,
+    "max_positions": 2,
+    "stop_loss_pct": -0.05,
+    "soft_stop_pct": -0.03,
+    "take_profit_first_pct": 0.07,
+    "take_profit_max_pct": 0.15,
+    "buy_window": "09:30-09:32",
+    "valid_until": "09:35",
+    "freshness_seconds": 180,
+    "min_coverage": 0.85,
+    "weights": {
+      "gap": 0.35,
+      "vol_ratio": 0.25,
+      "strength": 0.25,
+      "liquidity": 0.15
+    }
+  },
+  "tail_1430": {
+    "enabled": true,
+    "paper_only": true,
+    "strategy_version": "1.0.0",
+    "allowed_boards": [
+      "sh_main",
+      "sz_main"
+    ],
+    "exclude_st": true,
+    "min_price": 3.0,
+    "max_price": 35.0,
+    "min_listed_days": 60,
+    "pct_chg_min": 0.02,
+    "pct_chg_max": 0.07,
+    "intraday_ret_30m_min": 0.005,
+    "volume_ratio_min": 1.2,
+    "min_amount": 100000000,
+    "min_float_mv": 2000000000,
+    "max_float_mv": 20000000000,
+    "max_drawdown_from_high": 0.03,
+    "require_above_vwap": true,
+    "avoid_limit_up": true,
+    "min_score": 0.55,
+    "max_positions": 2,
+    "stop_loss_pct": -0.04,
+    "take_profit_pct": 0.08,
+    "buy_window": "14:35-14:50",
+    "valid_until": "14:55",
+    "freshness_seconds": 300,
+    "min_coverage": 0.85,
+    "weights": {
+      "momentum": 0.35,
+      "vwap": 0.25,
+      "volume": 0.2,
+      "liquidity": 0.2
+    }
+  },
+  "swing_selector": {
+    "enabled": true,
+    "paper_only": true,
+    "strategy_version": "1.0.0",
+    "allowed_boards": [
+      "sh_main",
+      "sz_main"
+    ],
+    "exclude_st": true,
+    "min_price": 3.0,
+    "max_price": 35.0,
+    "min_listed_days": 240,
+    "min_history_bars": 65,
+    "close_above_ma20": true,
+    "ma20_above_ma60": true,
+    "ma20_slope_min": 0.0,
+    "ret_60_min": 0.05,
+    "ret_60_max": 0.45,
+    "ret_5_min": -0.05,
+    "ret_5_max": 0.06,
+    "drawdown_20_min": 0.015,
+    "drawdown_20_max": 0.14,
+    "rsi14_min": 40.0,
+    "rsi14_max": 72.0,
+    "vol_ratio_min": 0.5,
+    "vol_ratio_max": 2.0,
+    "min_avg_amount_20": 50000000,
+    "min_float_mv": 2000000000,
+    "max_float_mv": 30000000000,
+    "min_score": 0.55,
+    "max_positions": 2,
+    "max_distance_ma20": 0.12,
+    "stop_loss_pct": -0.07,
+    "take_profit_pct": 0.15,
+    "max_hold_days": 20,
+    "buy_window": "次日09:30-10:00",
+    "valid_until": "15:00",
+    "freshness_seconds": 3600,
+    "min_coverage": 0.8,
+    "weights": {
+      "trend": 0.3,
+      "momentum": 0.2,
+      "pullback": 0.25,
+      "rsi": 0.15,
+      "liquidity": 0.1
+    }
+  },
+  "market_regime": {
+    "enabled": true,
+    "breadth_risk_off": 0.35,
+    "breadth_risk_on": 0.6,
+    "avg_change_risk_off": -0.012,
+    "avg_change_risk_on": 0.006,
+    "limit_down_risk_off": 50,
+    "limit_down_risk_on_max": 20,
+    "exposure_multiplier": {
+      "risk_on": 1.0,
+      "neutral": 0.85,
+      "risk_off": 0.6
+    },
+    "min_exposure_multiplier": 0.3,
+    "panic_breadth_max": 0.15,
+    "panic_limit_down_min": 80,
+    "panic_avg_change_max": -0.025,
+    "strategy_exposure_multiplier": {
+      "risk_on": {
+        "auction_momentum": 1.0,
+        "tail_1430": 1.0,
+        "swing_selector": 1.0
+      },
+      "neutral": {
+        "auction_momentum": 0.9,
+        "tail_1430": 0.9,
+        "swing_selector": 1.0
+      },
+      "risk_off": {
+        "auction_momentum": 0.8,
+        "tail_1430": 0.7,
+        "swing_selector": 1.0
+      },
+      "panic": {
+        "auction_momentum": 0.45,
+        "tail_1430": 0.35,
+        "swing_selector": 1.0
+      }
+    },
+    "stop_loss_scale": {
+      "risk_on": 1.0,
+      "neutral": 1.0,
+      "risk_off": 1.0,
+      "panic": 1.0
+    },
+    "take_profit_scale": {
+      "risk_on": 1.0,
+      "neutral": 1.0,
+      "risk_off": 1.0,
+      "panic": 1.0
+    },
+    "strategy_preference": {
+      "risk_on": [
+        "auction_momentum",
+        "tail_1430",
+        "swing_selector"
+      ],
+      "neutral": [
+        "auction_momentum",
+        "tail_1430",
+        "swing_selector"
+      ],
+      "risk_off": [
+        "swing_selector",
+        "auction_momentum",
+        "tail_1430"
+      ],
+      "panic": [
+        "swing_selector",
+        "auction_momentum",
+        "tail_1430"
+      ]
+    },
+    "veto": false,
+    "note": "多维市场环境识别（宽度/情绪/动量/波动）+ phase(risk_on/neutral/risk_off/panic) + 策略差异化仓位系数与止损/止盈调节；绝不否决/清空候选"
+  },
+  "paper_trading": {
+    "enabled": true,
+    "account_id": "main",
+    "initial_cash": 10000.0,
+    "slippage_pct": 0.001,
+    "commission_rate": 0.00025,
+    "commission_min": 5.0,
+    "stamp_duty_rate": 0.0005,
+    "transfer_fee_rate": 1e-05,
+    "max_hold_days": {
+      "auction_momentum": 1,
+      "tail_1430": 2,
+      "swing_selector": 20
+    },
+    "default_stop_loss_pct": -0.05,
+    "default_take_profit_pct": 0.1,
+    "note": "纸面自动交易：信号后下一交易日开盘价成交（避免日内前视），T+1 才能卖出；扣佣金（最低5元）、过户费、卖出印花税与滑点；仅模拟，不连接券商。",
+    "enforce_min_order_amount": true,
+    "tail_shadow_variants": [
+      {
+        "name": "close_stop_4",
+        "stop_mode": "close",
+        "stop_loss_pct": -0.04,
+        "take_profit_pct": 0.08,
+        "max_hold_days": 2
+      },
+      {
+        "name": "intraday_stop_6",
+        "stop_mode": "intraday",
+        "stop_loss_pct": -0.06,
+        "take_profit_pct": 0.08,
+        "max_hold_days": 2
+      },
+      {
+        "name": "close_stop_6",
+        "stop_mode": "close",
+        "stop_loss_pct": -0.06,
+        "take_profit_pct": 0.08,
+        "max_hold_days": 2
+      }
+    ]
+  },
+  "execution": {
+    "enabled": true,
+    "adapter": "sim",
+    "paper_only": true,
+    "account_id": "main",
+    "min_order_amount": 2000.0,
+    "max_single_order_amount": 10000.0,
+    "max_single_position_pct": 0.35,
+    "max_total_exposure_pct": 0.8,
+    "max_strategy_pct": {
+      "auction_momentum": 0.4,
+      "tail_1430": 0.3,
+      "swing_selector": 0.3
+    },
+    "lot_size": 100,
+    "price_tick": 0.01,
+    "max_price_deviation_pct": 0.03,
+    "max_quote_age_seconds": 10.0,
+    "max_daily_loss_pct": 0.03,
+    "max_drawdown_pct": 0.1,
+    "allow_st": false,
+    "forbidden_boards": [
+      "bse"
+    ],
+    "allowed_windows": {
+      "auction_momentum": [
+        "09:30-09:32"
+      ],
+      "tail_1430": [
+        "14:35-14:50"
+      ],
+      "swing_selector": [
+        "09:30-10:00"
+      ]
+    },
+    "enforce_session": true,
+    "block_buy_on_loss_breach": true,
+    "note": "执行层骨架（模拟适配器）：交易前风控含单笔经济下限、整手/价格档位、行情新鲜度、偏离度、涨跌停、ST/板块、T+1 可卖、组合/策略/单票限额、日亏损与回撤熔断；尚未接入券商与自动实盘。"
+  },
+  "evolution": {
+    "enabled": true,
+    "experience_db": "data/state/strategy_evolution.db",
+    "min_samples_for_update": 12,
+    "min_days_for_update": 4,
+    "min_improvement": 0.002,
+    "max_param_step_pct": 0.2,
+    "max_changes_per_day": 1,
+    "max_response_latency_seconds": 300,
+    "rollback_min_samples": 8,
+    "rollback_net_return_threshold": -0.005,
+    "outcome_horizons": [
+      1,
+      3
+    ],
+    "self_eval_dir": "data/research",
+    "param_bounds": {
+      "auction_momentum": {
+        "auction_gap_min": [
+          0.005,
+          0.02
+        ],
+        "auction_gap_max": [
+          0.04,
+          0.08
+        ],
+        "auction_vol_ratio_min": [
+          0.05,
+          0.15
+        ],
+        "min_score": [
+          0.45,
+          0.7
+        ]
+      },
+      "tail_1430": {
+        "pct_chg_min": [
+          0.01,
+          0.03
+        ],
+        "pct_chg_max": [
+          0.05,
+          0.09
+        ],
+        "volume_ratio_min": [
+          0.8,
+          2.0
+        ],
+        "min_score": [
+          0.45,
+          0.7
+        ]
+      },
+      "swing_selector": {
+        "ret_60_min": [
+          0.02,
+          0.1
+        ],
+        "ret_60_max": [
+          0.35,
+          0.55
+        ],
+        "drawdown_20_max": [
+          0.08,
+          0.18
+        ],
+        "vol_ratio_max": [
+          1.2,
+          2.5
+        ],
+        "min_score": [
+          0.45,
+          0.7
+        ]
+      }
+    },
+    "logic_profiles": [
+      "linear_v1",
+      "trend_tilt_v2"
+    ]
   }
 }

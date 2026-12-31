@@ -153,7 +153,11 @@ def run(input_path: str = None, output_path: str = None) -> dict:
         else 0
     )
     target_weight = rules["convertible"]["layer_weight_cap"]
-    current_weight = 0.10
+    try:
+        from src import portfolio_tracker
+        current_weight = portfolio_tracker.get_current_weights(rules).get("convertible", target_weight)
+    except Exception:
+        current_weight = target_weight
 
     result = {
         "layer": "convertible",

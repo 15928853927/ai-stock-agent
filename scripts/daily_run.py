@@ -142,6 +142,11 @@ def main() -> int:
     if not _run("scripts/backup_data.py", "backup",
                 timeout=_env_timeout("AI_STOCK_BACKUP_TIMEOUT", 1800)):
         failures.append("backup")
+    # 7) 因子权重定期刷新 + 晋升闸门 (每 20 个交易日才真正重跑 walkforward 候选, 未到期自动跳过)
+    if not _run_cmd(
+            [sys.executable, str(BASE_DIR / "scripts" / "factor_refresh.py"), "--if-due"],
+            "factor_refresh", timeout=_env_timeout("AI_STOCK_FACTOR_TIMEOUT", 1800)):
+        failures.append("factor_refresh")
 
     if failures:
         _log(f"自动运行完成但存在失败步骤: {','.join(failures)}")

@@ -97,6 +97,19 @@ def evaluate(summary: dict) -> dict:
     }
 
 
+def _load_portfolio_state() -> dict:
+    """读取影子组合台账中的真实回撤与连续失败次数(缺失时保守返回 0)。"""
+    try:
+        from src import portfolio_tracker
+        st = portfolio_tracker.load_state() or {}
+        return {
+            "max_drawdown": float(st.get("max_drawdown", 0.0)),
+            "rebalance_failures": portfolio_tracker.count_consecutive_fetch_failures(),
+        }
+    except Exception:
+        return {"max_drawdown": 0.0, "rebalance_failures": 0}
+
+
 if __name__ == "__main__":
     # 直接以算法输出为输入做一次干跑
     summary = {
@@ -109,6 +122,6 @@ if __name__ == "__main__":
         "futures_basis": json.load(
             open(BASE_DIR / "data" / "output" / "futures_basis_result.json", "r", encoding="utf-8")
         ),
-        "portfolio": {"max_drawdown": -0.05, "rebalance_failures": 0},
+        "portfolio": _load_portfolio_state(),
     }
     print(json.dumps(evaluate(summary), ensure_ascii=False, indent=2))

@@ -83,10 +83,60 @@ def _is_st(name: str) -> bool:
     return "ST" in n
 
 
+def _liquidity_configured() -> bool:
+    try:
+        cfg = json.loads((BASE_DIR / "config" / "rules.json").read_text(encoding="utf-8"))
+        liq = (cfg.get("small_cap") or {}).get("liquidity_filter") or {}
+        return bool(liq.get("enabled"))
+    except (OSError, json.JSONDecodeError):
+        return False
+
+
+def _load_liquidity_metrics(codes: list[str], ref_date: str, window_days: int = 20,
+                            tdx_db: str | Path | None = None) -> dict[str, dict]:
+    """从本地 daily_adj 读取截至 ref_date 的近 N 个交易日日均成交额（元）。"""
+    p = Path(tdx_db) if tdx_db else TDX_DB
+    if not p.exists() or not codes or not ref_date:
+        return {}
+    try:
+        conn = sqlite3.connect(f"file:{p.as_posix()}?mode=ro", uri=True, timeout=10)
+    except sqlite3.Error:
+        return {}
+    try:
+        dates = [r[0] for r in conn.execute(
+            "SELECT DISTINCT trade_date FROM daily_adj WHERE trade_date <= ? "
+            "ORDER BY trade_date DESC LIMIT ?", (ref_date, int(window_days)))]
+        if not dates:
+            return {}
+        out: dict[str, dict] = {}
+        for i in range(0, len(codes), 400):
+            chunk = codes[i:i + 400]
+            q = (
+                "SELECT code, AVG(amount), COUNT(amount) FROM daily_adj "
+                f"WHERE trade_date IN ({','.join('?' * len(dates))}) "
+                f"AND code IN ({','.join('?' * len(chunk))}) GROUP BY code"
+            )
+            for code, avg_amt, n in conn.execute(q, (*dates, *chunk)):
+                if avg_amt is not None and n:
+                    out[code] = {"avg_amount": float(avg_amt), "days": int(n)}
+        return out
+    except sqlite3.Error:
+        return {}
+    finally:
+        conn.close()
+
+
 def _build_from_tencent(codes_with_first: list[tuple], ref_date: str) -> list[dict]:
     codes = [c for c, _, _ in codes_with_first]
     info = {c: (f, l) for c, f, l in codes_with_first}
     raw = fundamentals_fetch._fetch_tencent_raw(codes)
+    try:
+        liq_cfg = (json.loads((BASE_DIR / "config" / "rules.json").read_text(encoding="utf-8"))
+                   .get("small_cap") or {}).get("liquidity_filter") or {}
+    except (OSError, json.JSONDecodeError):
+        liq_cfg = {}
+    liq_window = int(liq_cfg.get("window_days", 20))
+    liq_metrics = _load_liquidity_metrics(codes, ref_date, window_days=liq_window)
 
     today = date.today()
     stocks = []
@@ -100,9 +150,17 @@ def _build_from_tencent(codes_with_first: list[tuple], ref_date: str) -> list[di
         pe = fundamentals_fetch._f(f[39])
         pb = fundamentals_fetch._f(f[46])
         total_mv_yi = fundamentals_fetch._f(f[45])
+        float_mv_yi = fundamentals_fetch._f(f[44])
         if pb is None or not total_mv_yi:
             continue
         market_cap = total_mv_yi * 1e8
+        float_mv = (float_mv_yi * 1e8) if float_mv_yi else None
+        liq = liq_metrics.get(code) or {}
+        avg_amount = liq.get("avg_amount")
+        avg_turnover = (
+            (avg_amount / float_mv)
+            if (avg_amount is not None and float_mv and float_mv > 0) else None
+        )
         try:
             listed_years = round((today - date.fromisoformat(first_date)).days / 365.0, 1)
         except (TypeError, ValueError):
@@ -115,6 +173,10 @@ def _build_from_tencent(codes_with_first: list[tuple], ref_date: str) -> list[di
             "pb": pb,
             "listed_years": listed_years,
             "market_cap": market_cap,
+            "float_mv": float_mv,
+            "avg_amount_20d": avg_amount,
+            "avg_turnover_20d": avg_turnover,
+            "liquidity_days": liq.get("days", 0),
             "is_st": _is_st(name),
             "is_suspended": price <= 0 or last_date < ref_date,
             "fund_source": "realtime_tencent",
@@ -129,8 +191,12 @@ def _read_cache() -> tuple[list[dict], dict] | tuple[None, None]:
         obj = json.loads(CACHE_PATH.read_text(encoding="utf-8"))
         ts = datetime.fromisoformat(obj["fetched_at"])
         if (datetime.now() - ts).total_seconds() / 3600 <= CACHE_HOURS:
-            return obj["stocks"], {"fetched_at": obj["fetched_at"], "from_cache": True,
-                                   "total": obj.get("total", len(obj["stocks"])),
+            cached_stocks = obj["stocks"]
+            # 旧版缓存无流动性字段时强制重建，避免带病复用旧快照
+            if cached_stocks and _liquidity_configured() and "avg_amount_20d" not in cached_stocks[0]:
+                return None, None
+            return cached_stocks, {"fetched_at": obj["fetched_at"], "from_cache": True,
+                                   "total": obj.get("total", len(cached_stocks)),
                                    "ref_trade_date": obj.get("ref_trade_date"),
                                    "excluded_boards": obj.get("excluded_boards") or []}
     except (KeyError, ValueError, json.JSONDecodeError):
